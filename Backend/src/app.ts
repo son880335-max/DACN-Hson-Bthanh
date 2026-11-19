@@ -37,6 +37,14 @@ class ApiController {
   @Post('auth/register') register(@Body() body: unknown, @Req() req: any) {
     return this.service.auth.register(body, req?.ip);
   }
+  @Put('auth/password') async changePassword(
+    @Headers('authorization') token: string,
+    @Body() body: unknown,
+    @Req() req: any
+  ) {
+    const actor = await this.service.auth.authenticate(token);
+    return this.service.auth.changePassword(actor, token, body, req?.ip);
+  }
   @Post('auth/verify') verificationUnavailable() {
     throw new ApiError(503, 'SMS_PROVIDER_NOT_CONFIGURED', 'Chưa có dịch vụ xác minh OTP thật được cấu hình.');
   }

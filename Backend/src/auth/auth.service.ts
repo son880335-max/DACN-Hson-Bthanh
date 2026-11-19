@@ -148,6 +148,70 @@ export class AuthService {
     const verification = await this.verifier.start(accountId, phone);
     return { accepted: true, verification };
   }
+  async changePassword(actor: Actor, authorization: string, input: unknown, ip = '127.0.0.1') {
+    const data = z.object({
+      currentPassword: z.string().min(1).max(1024),
+      newPassword: z.string().min(1).max(1024),
+    }).strict().parse(input);
+
+    const phone = actor.phone;
+    const clientIp = ip || '127.0.0.1';
+    const pairKey = `${phone}:${clientIp}`;
+    const now = Date.now();
+
+    for (const [k, v] of this.pairFailures) {
+      if (v.resetAt <= now) this.pairFailures.delete(k);
+    }
+    for (const [k, v] of this.phoneFailures) {
+      if (v.resetAt <= now) this.phoneFailures.delete(k);
+    }
+
+    const pair = this.pairFailures.get(pairKey);
+    if (pair && pair.count >= 5 && pair.resetAt > now) {
+      const retryAfter = Math.max(1, Math.ceil((pair.resetAt - now) / 1000));
+      throw new ApiError(429, 'RATE_LIMITED', 'Có quá nhiều lần thử. Hãy thử lại sau.', {
+        'Retry-After': retryAfter,
+      });
+    }
+
+    const phoneEntry = this.phoneFailures.get(phone);
+    if (phoneEntry && phoneEntry.count >= 20 && phoneEntry.resetAt > now) {
+      const retryAfter = Math.max(1, Math.ceil((phoneEntry.resetAt - now) / 1000));
+      throw new ApiError(429, 'RATE_LIMITED', 'Có quá nhiều lần thử. Hãy thử lại sau.', {
+        'Retry-After': retryAfter,
+      });
+    }
+
+    const result = await this.db.pool.query('SELECT password_hash FROM accounts WHERE id=$1', [actor.id]);
+    const row = result.rows[0];
+    const valid = await verify(row?.password_hash ?? await this.dummyHash, data.currentPassword).catch(() => false);
+    if (!row || !valid) {
+      const pairEntry = this.pairFailures.get(pairKey) ?? { count: 0, resetAt: now + 15 * 60_000 };
+      pairEntry.count++;
+      this.pairFailures.set(pairKey, pairEntry);
+
+      const pEntry = this.phoneFailures.get(phone) ?? { count: 0, resetAt: now + 15 * 60_000 };
+      pEntry.count++;
+      this.phoneFailures.set(phone, pEntry);
+
+      throw new ApiError(401, 'INVALID_CREDENTIALS', 'Mật khẩu hiện tại không đúng.');
+    }
+
+    this.pairFailures.delete(pairKey);
+    validatePassword(data.newPassword, phone);
+
+    const newHash = await hash(data.newPassword, passwordOptions);
+    await this.db.pool.query('UPDATE accounts SET password_hash=$1 WHERE id=$2', [newHash, actor.id]);
+
+    const rawToken = authorization.startsWith('Bearer ') ? authorization.slice(7) : authorization;
+    const currentTokenHash = tokenHash(rawToken);
+    await this.db.pool.query(
+      'UPDATE sessions SET revoked_at=clock_timestamp() WHERE account_id=$1 AND token_hash != $2 AND revoked_at IS NULL',
+      [actor.id, currentTokenHash]
+    );
+
+    return { updated: true };
+  }
   async authenticate(authorization?: string): Promise<Actor> {
     const match = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(authorization ?? '');
     if (!match?.[1]) throw new ApiError(401, 'UNAUTHENTICATED', 'Hãy đăng nhập để tiếp tục.');
