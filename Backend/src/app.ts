@@ -8,6 +8,7 @@ import multipart from '@fastify/multipart';
 import rateLimit from '@fastify/rate-limit';
 import { S3Client } from '@aws-sdk/client-s3';
 import { AuthService, requireRole } from './auth/auth.service.js';
+import { AutoVerifyPhoneVerifier, NotConfiguredPhoneVerifier, PhoneVerifier } from './auth/phone-verifier.js';
 import { AppConfig } from './common/config.js';
 import { Database } from './common/database.js';
 import { ApiError, ApiErrorFilter } from './common/errors.js';
@@ -33,8 +34,8 @@ class ApiController {
   @Delete('auth/session') async logout(@Headers('authorization') token: string) {
     await this.service.auth.authenticate(token); await this.service.auth.logout(token); return { signedOut: true };
   }
-  @Post('auth/register') registrationUnavailable() {
-    throw new ApiError(503, 'SMS_PROVIDER_NOT_CONFIGURED', 'Đăng ký/xác minh số điện thoại thật chưa được cấu hình. Không có tài khoản nào được xác minh bởi thao tác này.');
+  @Post('auth/register') register(@Body() body: unknown, @Req() req: any) {
+    return this.service.auth.register(body, req?.ip);
   }
   @Post('auth/verify') verificationUnavailable() {
     throw new ApiError(503, 'SMS_PROVIDER_NOT_CONFIGURED', 'Chưa có dịch vụ xác minh OTP thật được cấu hình.');
@@ -124,9 +125,18 @@ class HealthController {
   @Get('ready') async ready() { await this.service.db.pool.query('SELECT 1'); return { status: 'ready' }; }
 }
 
-export async function createApp(config: AppConfig, db: Database, storage?: ObjectStorage) {
+export async function createApp(config: AppConfig, db: Database, storage?: ObjectStorage, phoneVerifier?: PhoneVerifier) {
   const operations = new Operations(db);
-  const auth = new AuthService(db, config);
+  let verifier = phoneVerifier;
+  if (!verifier) {
+    if (config.NODE_ENV !== 'production' && config.DEMO_AUTO_VERIFY) {
+      console.warn('DEMO_AUTO_VERIFY đang bật: số điện thoại KHÔNG được xác minh thật');
+      verifier = new AutoVerifyPhoneVerifier(db);
+    } else {
+      verifier = new NotConfiguredPhoneVerifier();
+    }
+  }
+  const auth = new AuthService(db, config, verifier);
   const requests = new RequestsService(db, operations, config);
   if (!storage) {
     if (process.env.STORAGE_BACKEND === 's3') {
@@ -171,17 +181,18 @@ export async function createApp(config: AppConfig, db: Database, storage?: Objec
   await app.register(multipart, { limits: { fileSize: config.MAX_IMAGE_BYTES, files: 1, fields: 1, fieldSize: 8192, parts: 2 } });
   await app.register(rateLimit, { max: 180, timeWindow: '1 minute',
     errorResponseBuilder: () => ({ code: 'RATE_LIMITED', message: 'Có quá nhiều thao tác. Vui lòng thử lại sau.' }) });
-  const loginRequests = new Map<string, { count: number; resetAt: number }>();
+  const authRequests = new Map<string, { count: number; resetAt: number }>();
   app.getHttpAdapter().getInstance().addHook('onRequest', async (request: any, response: any) => {
     response.header('Cache-Control', 'no-store');
-    if (request.url.split('?')[0] !== '/api/v1/auth/login') return;
+    const pathname = request.url.split('?')[0];
+    if (pathname !== '/api/v1/auth/login' && pathname !== '/api/v1/auth/register') return;
     const now = Date.now();
-    for (const [key, value] of loginRequests) if (value.resetAt <= now) loginRequests.delete(key);
-    const entry = loginRequests.get(request.ip) ?? { count: 0, resetAt: now + 60_000 };
-    entry.count++; loginRequests.set(request.ip, entry);
+    for (const [key, value] of authRequests) if (value.resetAt <= now) authRequests.delete(key);
+    const entry = authRequests.get(request.ip) ?? { count: 0, resetAt: now + 60_000 };
+    entry.count++; authRequests.set(request.ip, entry);
     if (entry.count > config.LOGIN_ATTEMPTS_PER_MINUTE) {
       return response.code(429).header('Retry-After', Math.ceil((entry.resetAt-now)/1000))
-        .send({ code: 'RATE_LIMITED', message: 'Có quá nhiều lần đăng nhập. Hãy thử lại sau.' });
+        .send({ code: 'RATE_LIMITED', message: 'Có quá nhiều lần thao tác. Hãy thử lại sau.' });
     }
   });
   await app.init();

@@ -1,10 +1,12 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { Algorithm, hash, verify } from '@node-rs/argon2';
 import { parsePhoneNumberFromString } from 'libphonenumber-js';
 import { z } from 'zod';
 import { AppConfig } from '../common/config.js';
 import { Database } from '../common/database.js';
 import { ApiError } from '../common/errors.js';
+import { PhoneVerifier, NotConfiguredPhoneVerifier } from './phone-verifier.js';
+import { validatePassword } from './common-passwords.js';
 
 export type Role = 'citizen' | 'rescue' | 'admin';
 export interface Actor {
@@ -24,7 +26,11 @@ export class AuthService {
   private readonly dummyHash = hash(randomBytes(32).toString('hex'), passwordOptions);
   readonly pairFailures = new Map<string, { count: number; resetAt: number }>();
   readonly phoneFailures = new Map<string, { count: number; resetAt: number }>();
-  constructor(private readonly db: Database, private readonly config: AppConfig) {}
+  constructor(
+    private readonly db: Database,
+    private readonly config: AppConfig,
+    private readonly verifier: PhoneVerifier = new NotConfiguredPhoneVerifier()
+  ) {}
   private actor(row: any): Actor {
     return { id: row.id, phone: row.phone, displayName: row.display_name, role: row.role,
       permissions: row.permissions, verified: !!row.phone_verified_at,
@@ -82,6 +88,65 @@ export class AuthService {
     const expiresAt = new Date(Date.now() + this.config.SESSION_HOURS * 3600_000);
     await this.db.pool.query('INSERT INTO sessions(token_hash,account_id,expires_at) VALUES($1,$2,$3)', [tokenHash(token), row.id, expiresAt]);
     return { token, expiresAt: expiresAt.toISOString(), account: this.actor(row) };
+  }
+  async register(input: unknown, ip = '127.0.0.1') {
+    if (this.verifier instanceof NotConfiguredPhoneVerifier) {
+      await this.verifier.start('unconfigured', 'unconfigured');
+    }
+
+    const data = z.object({
+      phone: z.string().min(1).max(40),
+      displayName: z.string().trim().min(2, 'Họ và tên cần ít nhất 2 ký tự.').max(80, 'Họ và tên không được vượt quá 80 ký tự.'),
+      password: z.string().min(1).max(1024),
+    }).strict().parse(input);
+
+    const phone = normalizePhone(data.phone);
+    const clientIp = ip || '127.0.0.1';
+    const pairKey = `${phone}:${clientIp}`;
+    const now = Date.now();
+
+    for (const [k, v] of this.pairFailures) {
+      if (v.resetAt <= now) this.pairFailures.delete(k);
+    }
+    for (const [k, v] of this.phoneFailures) {
+      if (v.resetAt <= now) this.phoneFailures.delete(k);
+    }
+
+    const pair = this.pairFailures.get(pairKey);
+    if (pair && pair.count >= 5 && pair.resetAt > now) {
+      const retryAfter = Math.max(1, Math.ceil((pair.resetAt - now) / 1000));
+      throw new ApiError(429, 'RATE_LIMITED', 'Có quá nhiều lần thử. Hãy thử lại sau.', {
+        'Retry-After': retryAfter,
+      });
+    }
+
+    const phoneEntry = this.phoneFailures.get(phone);
+    if (phoneEntry && phoneEntry.count >= 20 && phoneEntry.resetAt > now) {
+      const retryAfter = Math.max(1, Math.ceil((phoneEntry.resetAt - now) / 1000));
+      throw new ApiError(429, 'RATE_LIMITED', 'Có quá nhiều lần thử. Hãy thử lại sau.', {
+        'Retry-After': retryAfter,
+      });
+    }
+
+    validatePassword(data.password, phone, data.phone);
+
+    const existing = await this.db.pool.query('SELECT id, phone_verified_at FROM accounts WHERE phone=$1', [phone]);
+    if (existing.rowCount) {
+      const probeId = randomUUID();
+      const vResult = await this.verifier.start(probeId, phone);
+      return { accepted: true, verification: vResult };
+    }
+
+    const accountId = randomUUID();
+    const passwordHash = await hash(data.password, passwordOptions);
+    await this.db.pool.query(
+      `INSERT INTO accounts(id,phone,display_name,password_hash,role,permissions,is_test_account)
+       VALUES($1,$2,$3,$4,$5,$6,$7)`,
+      [accountId, phone, data.displayName, passwordHash, 'citizen', [], this.config.NODE_ENV !== 'production']
+    );
+
+    const verification = await this.verifier.start(accountId, phone);
+    return { accepted: true, verification };
   }
   async authenticate(authorization?: string): Promise<Actor> {
     const match = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(authorization ?? '');
