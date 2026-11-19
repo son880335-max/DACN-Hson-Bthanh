@@ -157,6 +157,63 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
+  Future<Map<String, dynamic>> register(
+    String phone,
+    String displayName,
+    String password,
+  ) async {
+    final result = await api.json(
+      'POST',
+      '/auth/register',
+      body: {
+        'phone': phone.trim(),
+        'displayName': displayName.trim(),
+        'password': password,
+      },
+    );
+    return Map<String, dynamic>.from(result);
+  }
+
+  Future<void> changePassword(
+    String currentPassword,
+    String newPassword,
+  ) async {
+    await api.json(
+      'PUT',
+      '/auth/password',
+      body: {
+        'currentPassword': currentPassword,
+        'newPassword': newPassword,
+      },
+    );
+  }
+
+  Future<void> updateProfile(String displayName) async {
+    final result = await api.json(
+      'PUT',
+      '/auth/me',
+      body: {
+        'displayName': displayName.trim(),
+      },
+    );
+    if (account != null) {
+      account!['displayName'] = result['displayName'];
+      if (!kIsWeb) {
+        try {
+          final session = await _secure.read(key: 'relief-session');
+          if (session != null) {
+            final saved = Map<String, dynamic>.from(jsonDecode(session));
+            saved['account'] = account;
+            await _secure.write(key: 'relief-session', value: jsonEncode(saved));
+          }
+        } catch (_) {
+          /* Storage write failsafe for test environments */
+        }
+      }
+      notifyListeners();
+    }
+  }
+
   Future<Json?> _read(String key) async {
     final bytes = await _vault?.read(key);
     return bytes == null
