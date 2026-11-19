@@ -27,6 +27,10 @@ class ApiController {
   constructor(@Inject(SERVICES) private readonly service: Services) {}
   @Post('auth/login') login(@Body() body: unknown, @Req() req: any) { return this.service.auth.login(body, req?.ip); }
   @Get('auth/me') me(@Headers('authorization') token?: string) { return this.service.auth.authenticate(token); }
+  @Put('auth/me') async updateMe(@Headers('authorization') token: string, @Body() body: unknown) {
+    const actor = await this.service.auth.authenticate(token);
+    return this.service.auth.updateProfile(actor, body);
+  }
   @Post('auth/consent') async consent(@Headers('authorization') token: string, @Body() body: unknown) {
     const actor = await this.service.auth.authenticate(token);
     return this.service.auth.recordConsent(actor, body);

@@ -212,6 +212,17 @@ export class AuthService {
 
     return { updated: true };
   }
+  async updateProfile(actor: Actor, input: unknown) {
+    const data = z.object({
+      displayName: z.string().trim().min(2, 'Tên hiển thị cần ít nhất 2 ký tự.').max(80, 'Tên hiển thị không được vượt quá 80 ký tự.'),
+    }).strict().parse(input);
+
+    const result = await this.db.pool.query(
+      'UPDATE accounts SET display_name=$1 WHERE id=$2 RETURNING *',
+      [data.displayName, actor.id]
+    );
+    return this.actor(result.rows[0]);
+  }
   async authenticate(authorization?: string): Promise<Actor> {
     const match = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(authorization ?? '');
     if (!match?.[1]) throw new ApiError(401, 'UNAUTHENTICATED', 'Hãy đăng nhập để tiếp tục.');
