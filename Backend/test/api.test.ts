@@ -485,3 +485,140 @@ test('POST /api/v1/auth/consent records consent_version and consented_at for cur
   assert.equal(row.consent_version, '2026.1');
   assert.ok(row.consented_at);
 });
+
+test('US-001/006/007: registration, password change and display name management with PostgreSQL', async () => {
+  const rand = Math.floor(100000 + Math.random() * 800000);
+  const p1 = `+84912${rand}`;
+  const p2 = `+84913${rand}`;
+  const p3 = `+84914${rand}`;
+
+  // 1. Tắt cờ DEMO_AUTO_VERIFY: đăng ký trả 503 SMS_PROVIDER_NOT_CONFIGURED
+  const regNoDemo = await send('POST', '/auth/register', undefined, {
+    phone: p1,
+    displayName: 'Người Dân Mới 1',
+    password: 'SecurePassword123!',
+  });
+  assert.equal(regNoDemo.statusCode, 503);
+  assert.equal(regNoDemo.json().code, 'SMS_PROVIDER_NOT_CONFIGURED');
+
+  // Khởi tạo app với DEMO_AUTO_VERIFY=true để kiểm thử luồng demo
+  const demoConfig = loadConfig({
+    NODE_ENV: 'test',
+    DATABASE_URL: postgres.url,
+    LOGIN_ATTEMPTS_PER_MINUTE: '1000',
+    DEMO_AUTO_VERIFY: 'true',
+    MEDIA_DIRECTORY: config.mediaDirectory,
+  });
+  const demoApp = await createApp(demoConfig, db);
+  const demoSend = (method: string, url: string, token?: string, payload?: unknown) => demoApp.inject({
+    method: method as any,
+    url: '/api/v1' + url,
+    payload: payload as any,
+    headers: token ? { authorization: 'Bearer ' + token } : {},
+  });
+
+  // 2. Mật khẩu yếu bị từ chối (422 WEAK_PASSWORD)
+  const shortPass = await demoSend('POST', '/auth/register', undefined, {
+    phone: p2, displayName: 'Người Dân Mới 2', password: '123',
+  });
+  assert.equal(shortPass.statusCode, 422);
+  assert.equal(shortPass.json().code, 'WEAK_PASSWORD');
+
+  const phonePass = await demoSend('POST', '/auth/register', undefined, {
+    phone: p2, displayName: 'Người Dân Mới 2', password: p2,
+  });
+  assert.equal(phonePass.statusCode, 422);
+  assert.equal(phonePass.json().code, 'WEAK_PASSWORD');
+
+  const commonPass = await demoSend('POST', '/auth/register', undefined, {
+    phone: p2, displayName: 'Người Dân Mới 2', password: 'password123',
+  });
+  assert.equal(commonPass.statusCode, 422);
+  assert.equal(commonPass.json().code, 'WEAK_PASSWORD');
+
+  // 3. Đăng ký khi bật demo: thành công và đăng nhập được ngay
+  const regOk = await demoSend('POST', '/auth/register', undefined, {
+    phone: p3, displayName: 'Nguyễn Văn Test', password: 'ValidPassword123!',
+  });
+  assert.equal(regOk.statusCode, 201, regOk.body);
+  assert.equal(regOk.json().accepted, true);
+  assert.equal(regOk.json().verification, 'verified');
+
+  const loginRes = await demoSend('POST', '/auth/login', undefined, {
+    phone: p3, password: 'ValidPassword123!',
+  });
+  assert.equal(loginRes.statusCode, 201, loginRes.body);
+  const tokenSession1 = loginRes.json().token;
+  assert.ok(tokenSession1);
+  assert.equal(loginRes.json().account.displayName, 'Nguyễn Văn Test');
+  assert.equal(loginRes.json().account.role, 'citizen');
+
+  // 4. Đăng ký lại số đã tồn tại: trả phản hồi giống hệt thành công, không đổi gì
+  const regDuplicate = await demoSend('POST', '/auth/register', undefined, {
+    phone: p3, displayName: 'Tên Khác Thử Đổi', password: 'DifferentPassword999!',
+  });
+  assert.equal(regDuplicate.statusCode, 201, regDuplicate.body);
+  assert.equal(regDuplicate.json().accepted, true);
+  assert.equal(regDuplicate.json().verification, 'verified');
+
+  const checkOldLogin = await demoSend('POST', '/auth/login', undefined, {
+    phone: p3, password: 'ValidPassword123!',
+  });
+  assert.equal(checkOldLogin.statusCode, 201, 'Vẫn đăng nhập được bằng mật khẩu cũ');
+  const tokenSession2 = checkOldLogin.json().token;
+  assert.equal(checkOldLogin.json().account.displayName, 'Nguyễn Văn Test', 'Tên không bị đổi');
+
+  const checkBadLogin = await demoSend('POST', '/auth/login', undefined, {
+    phone: p3, password: 'DifferentPassword999!',
+  });
+  assert.equal(checkBadLogin.statusCode, 401);
+
+  // 5. Đổi mật khẩu (PUT /auth/password)
+  const changeFail = await demoSend('PUT', '/auth/password', tokenSession2, {
+    currentPassword: 'WrongPassword999!', newPassword: 'BrandNewPassword888!',
+  });
+  assert.equal(changeFail.statusCode, 401);
+  assert.equal(changeFail.json().code, 'INVALID_CREDENTIALS');
+
+  const changeWeak = await demoSend('PUT', '/auth/password', tokenSession2, {
+    currentPassword: 'ValidPassword123!', newPassword: 'admin',
+  });
+  assert.equal(changeWeak.statusCode, 422);
+  assert.equal(changeWeak.json().code, 'WEAK_PASSWORD');
+
+  const changeSuccess = await demoSend('PUT', '/auth/password', tokenSession2, {
+    currentPassword: 'ValidPassword123!', newPassword: 'BrandNewPassword888!',
+  });
+  assert.equal(changeSuccess.statusCode, 200, changeSuccess.body);
+  assert.equal(changeSuccess.json().updated, true);
+
+  // Phiên khác (tokenSession1) bị thu hồi
+  const testOldSession = await demoSend('GET', '/auth/me', tokenSession1);
+  assert.equal(testOldSession.statusCode, 401, 'Phiên khác bị thu hồi');
+
+  // Phiên hiện tại (tokenSession2) vẫn hợp lệ
+  const testCurrentSession = await demoSend('GET', '/auth/me', tokenSession2);
+  assert.equal(testCurrentSession.statusCode, 200, 'Phiên hiện tại vẫn hoạt động');
+
+  // Đăng nhập lại bằng mật khẩu mới
+  const loginNewPass = await demoSend('POST', '/auth/login', undefined, {
+    phone: p3, password: 'BrandNewPassword888!',
+  });
+  assert.equal(loginNewPass.statusCode, 201);
+
+  // 6. Đổi tên hiển thị (PUT /auth/me)
+  const nameShort = await demoSend('PUT', '/auth/me', tokenSession2, { displayName: 'A' });
+  assert.equal(nameShort.statusCode, 422);
+
+  const forbidPhone = await demoSend('PUT', '/auth/me', tokenSession2, { displayName: 'Tên Mới', phone: '+12025550999' });
+  assert.equal(forbidPhone.statusCode, 422);
+
+  const nameOk = await demoSend('PUT', '/auth/me', tokenSession2, { displayName: 'Nguyễn Văn Đã Đổi Tên' });
+  assert.equal(nameOk.statusCode, 200, nameOk.body);
+  assert.equal(nameOk.json().displayName, 'Nguyễn Văn Đã Đổi Tên');
+
+  const checkNameMe = await demoSend('GET', '/auth/me', tokenSession2);
+  assert.equal(checkNameMe.json().displayName, 'Nguyễn Văn Đã Đổi Tên');
+
+  await demoApp.close();
+});

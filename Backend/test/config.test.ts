@@ -65,4 +65,15 @@ test('loadConfig validates sslmode on production DATABASE_URL unless DB_ALLOW_IN
   assert.equal(prodInsecure.NODE_ENV, 'production');
   assert.equal(prodInsecure.DB_ALLOW_INSECURE, true);
   assert.equal(prodInsecure.TRUST_PROXY, true);
+
+  // Production with DEMO_AUTO_VERIFY=true: throws error
+  assert.throws(
+    () => loadConfig({
+      ...baseEnv,
+      NODE_ENV: 'production',
+      DATABASE_URL: 'postgresql://user:pass@127.0.0.1:5432/db?sslmode=require',
+      DEMO_AUTO_VERIFY: 'true',
+    }),
+    /DEMO_AUTO_VERIFY is not allowed in production/
+  );
 });
