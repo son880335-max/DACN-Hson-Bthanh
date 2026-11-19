@@ -50,10 +50,10 @@ class ApiController {
     return this.service.auth.changePassword(actor, token, body, req?.ip);
   }
   @Post('auth/verify') verificationUnavailable() {
-    throw new ApiError(503, 'SMS_PROVIDER_NOT_CONFIGURED', 'Chưa có dịch vụ xác minh OTP thật được cấu hình.');
+    throw new ApiError(503, 'SMS_PROVIDER_NOT_CONFIGURED', 'Chức năng này chưa bật ở bản demo.');
   }
   @Post('auth/recovery') recoveryUnavailable() {
-    throw new ApiError(503, 'SMS_PROVIDER_NOT_CONFIGURED', 'Chưa có dịch vụ khôi phục bằng số điện thoại được cấu hình.');
+    throw new ApiError(503, 'SMS_PROVIDER_NOT_CONFIGURED', 'Chức năng này chưa bật ở bản demo.');
   }
   @Get('catalogs') async catalogs(@Headers('authorization') token: string) {
     await this.service.auth.authenticate(token); return { reliefTypes, urgencyLevels };
