@@ -22,11 +22,15 @@ const envSchema = z.object({
   OPERATION_RETENTION_DAYS: z.coerce.number().int().positive().default(30),
   DB_ALLOW_INSECURE: booleanFlag(false),
   TRUST_PROXY: booleanFlag(false),
+  DEMO_AUTO_VERIFY: booleanFlag(false),
 });
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
   const value = envSchema.parse(env);
   if (value.NODE_ENV === 'production') {
+    if (value.DEMO_AUTO_VERIFY) {
+      throw new Error('DEMO_AUTO_VERIFY is not allowed in production');
+    }
     if (value.CORS_ORIGINS.split(',').includes('*')) {
       throw new Error('Wildcard CORS is not allowed in production');
     }

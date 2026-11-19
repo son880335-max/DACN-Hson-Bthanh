@@ -41,6 +41,8 @@ npm run dev
 
 Chỉ chạy seed trong DB phát triển. Seed từ chối ghi đè tài khoản không phải kiểm thử. Production từ chối đăng nhập và phiên của mọi `is_test_account=true`. Luồng đăng ký, OTP, khôi phục số điện thoại trả `503 SMS_PROVIDER_NOT_CONFIGURED` cho tới khi nhà cung cấp và quy trình thật được chọn. Không có mã OTP dùng chung hoặc đường tắt xác minh production.
 
+Cờ `DEMO_AUTO_VERIFY`: Chỉ dùng cho mục đích demo trong môi trường `development` hoặc `test`. Khi bật cờ này (`DEMO_AUTO_VERIFY=true`), tài khoản đăng ký mới sẽ được tự động đánh dấu đã xác minh số điện thoại (`phone_verified_at`) ngay lập tức mà không gửi SMS thật. Hệ thống sẽ in cảnh báo khi khởi động: `DEMO_AUTO_VERIFY đang bật: số điện thoại KHÔNG được xác minh thật`. Ở môi trường `production`, cờ này bị cấm hoàn toàn (hệ thống sẽ ném lỗi khi khởi động nếu bật). Đối với bản thương mại vận hành thực tế, cơ chế này bắt buộc phải được thay thế bằng bộ tích hợp dịch vụ gửi tin nhắn SMS/OTP thật.
+
 ## Hợp đồng API
 
 Tiền tố `/api/v1`; các API nghiệp vụ cần `Authorization: Bearer <token>`. Không truyền token trong URL. ID là UUID, không phải mã `CR-0247` của prototype.
