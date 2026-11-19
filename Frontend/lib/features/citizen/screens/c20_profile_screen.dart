@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
+import '../../../core/data/api_client.dart';
 import '../../../core/data/relief_repository.dart';
+import '../../../core/widgets/sync_status.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../core/widgets/app_header.dart';
@@ -18,6 +20,84 @@ class C20ProfileScreen extends StatefulWidget {
 class _C20ProfileScreenState extends State<C20ProfileScreen> {
   bool _floodAlertsEnabled = true;
   bool _smsFallbackEnabled = true;
+
+  @override
+  void initState() {
+    super.initState();
+    reliefRepository.addListener(_onRepoChanged);
+  }
+
+  @override
+  void dispose() {
+    reliefRepository.removeListener(_onRepoChanged);
+    super.dispose();
+  }
+
+  void _onRepoChanged() {
+    if (mounted) setState(() {});
+  }
+
+  void _showEditNameDialog() {
+    final controller = TextEditingController(
+      text: reliefRepository.account?['displayName'] ?? '',
+    );
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppColors.surface,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Text('Đổi tên hiển thị', style: AppTypography.cardTitle),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          decoration: const InputDecoration(
+            hintText: 'Nhập tên hiển thị mới (2-80 ký tự)',
+            labelText: 'Họ và tên',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: Text(
+              'Hủy',
+              style: AppTypography.button.copyWith(
+                color: AppColors.textSecondary,
+              ),
+            ),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.primary,
+              foregroundColor: AppColors.onPrimary,
+            ),
+            onPressed: () async {
+              final newName = controller.text.trim();
+              if (newName.length < 2 || newName.length > 80) {
+                showFailure(ctx, 'Tên hiển thị phải từ 2 đến 80 ký tự.');
+                return;
+              }
+              try {
+                await reliefRepository.updateProfile(newName);
+                if (!mounted || !ctx.mounted) return;
+                Navigator.of(ctx).pop();
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text('Đã cập nhật tên hiển thị thành công.'),
+                    backgroundColor: AppColors.primary,
+                  ),
+                );
+              } on ApiFailure catch (e) {
+                if (ctx.mounted) showFailure(ctx, e.message);
+              } catch (_) {
+                if (ctx.mounted) showFailure(ctx, 'Cập nhật tên không thành công.');
+              }
+            },
+            child: const Text('Lưu'),
+          ),
+        ],
+      ),
+    );
+  }
 
   void _logout() {
     showDialog(
@@ -108,9 +188,25 @@ class _C20ProfileScreenState extends State<C20ProfileScreen> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text(
-                            reliefRepository.account?['displayName'] ?? 'Khách',
-                            style: AppTypography.cardTitle,
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  reliefRepository.account?['displayName'] ??
+                                      'Khách',
+                                  style: AppTypography.cardTitle,
+                                ),
+                              ),
+                              IconButton(
+                                icon: const Icon(
+                                  Icons.edit_outlined,
+                                  size: 20,
+                                  color: AppColors.primary,
+                                ),
+                                tooltip: 'Sửa tên hiển thị',
+                                onPressed: _showEditNameDialog,
+                              ),
+                            ],
                           ),
                           const SizedBox(height: 4),
                           Text(

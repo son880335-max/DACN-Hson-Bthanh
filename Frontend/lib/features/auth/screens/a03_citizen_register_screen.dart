@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../../core/data/api_client.dart';
 import '../../../core/data/relief_repository.dart';
 import '../../../core/widgets/sync_status.dart';
 import '../../../core/theme/app_colors.dart';
@@ -22,22 +23,59 @@ class _A03CitizenRegisterScreenState extends State<A03CitizenRegisterScreen> {
   final _confirmPasswordController = TextEditingController();
   final _addressController = TextEditingController();
   bool _obscurePassword = true;
+  bool _isLoading = false;
 
   Future<void> _proceedToOtp() async {
+    final name = _nameController.text.trim();
+    final phone = _phoneController.text.trim();
+    final password = _passwordController.text;
+    final confirm = _confirmPasswordController.text;
+
+    if (name.length < 2) {
+      showFailure(context, 'Họ và tên cần ít nhất 2 ký tự.');
+      return;
+    }
+    if (phone.isEmpty) {
+      showFailure(context, 'Vui lòng nhập số điện thoại.');
+      return;
+    }
+    if (password.length < 8) {
+      showFailure(context, 'Mật khẩu phải có ít nhất 8 ký tự.');
+      return;
+    }
+    if (password != confirm) {
+      showFailure(context, 'Mật khẩu xác nhận không khớp.');
+      return;
+    }
+
+    setState(() => _isLoading = true);
     try {
-      await reliefRepository.api.json(
-        'POST',
-        '/auth/register',
-        body: {'phone': _phoneController.text.trim()},
-      );
-      if (mounted) {
-        showFailure(
-          context,
-          'Hiện chưa thể xác minh số điện thoại. Tài khoản chưa được tạo.',
+      final res = await reliefRepository.register(phone, name, password);
+      if (!mounted) return;
+      if (res['verification'] == 'verified') {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Đăng ký thành công. Vui lòng đăng nhập.'),
+            backgroundColor: AppColors.primary,
+          ),
         );
+        Navigator.of(context).pop();
+      } else {
+        showFailure(context, 'Xác minh số điện thoại chưa bật ở bản demo.');
       }
-    } catch (error) {
-      if (mounted) showFailure(context, error);
+    } on ApiFailure catch (error) {
+      if (!mounted) return;
+      if (error.status == 503 || error.code == 'SMS_PROVIDER_NOT_CONFIGURED') {
+        showFailure(context, 'Xác minh số điện thoại chưa bật ở bản demo.');
+      } else {
+        showFailure(context, error.message);
+      }
+    } catch (_) {
+      if (mounted) {
+        showFailure(context, 'Đăng ký không thành công. Vui lòng thử lại.');
+      }
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
@@ -156,6 +194,7 @@ class _A03CitizenRegisterScreenState extends State<A03CitizenRegisterScreen> {
                       AppButton(
                         text: 'Tiếp tục',
                         icon: Icons.arrow_forward,
+                        isLoading: _isLoading,
                         onPressed: _proceedToOtp,
                       ),
                     ],
@@ -163,8 +202,9 @@ class _A03CitizenRegisterScreenState extends State<A03CitizenRegisterScreen> {
                 ),
                 const SizedBox(height: 16),
 
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
+                Wrap(
+                  alignment: WrapAlignment.center,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     Text('Đã có tài khoản? ', style: AppTypography.secondary),
                     TextButton(
