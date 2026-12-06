@@ -192,6 +192,29 @@ class _M03AdminRequestsLookupScreenState
                                           color: AppColors.primary,
                                         ),
                                       ),
+                                      if (req['isEmergency'] == true) ...[
+                                        const SizedBox(width: 8),
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                            vertical: 2,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: const Color(0xFFDC2626),
+                                            borderRadius: BorderRadius.circular(
+                                              4,
+                                            ),
+                                          ),
+                                          child: const Text(
+                                            'SOS KHẨN CẤP',
+                                            style: TextStyle(
+                                              color: Colors.white,
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.bold,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
                                       const SizedBox(width: 8),
                                       if (req['isUrgent'] == true)
                                         Container(

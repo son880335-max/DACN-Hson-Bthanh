@@ -1,7 +1,10 @@
 import '../../../core/data/request_presentation.dart';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
 
+import '../../../core/widgets/auth_guard.dart';
 import '../../../core/widgets/notices_dialog.dart';
 import '../../../core/data/relief_repository.dart';
 import '../../../core/widgets/sync_status.dart';
@@ -11,6 +14,7 @@ import '../../../core/theme/app_typography.dart';
 import '../../../core/widgets/app_button.dart';
 import '../../../core/widgets/app_header.dart';
 import '../../../core/widgets/status_chip.dart';
+import 'c02_emergency_sos_screen.dart';
 import 'c02_request_wizard_step1_screen.dart';
 import 'c08_request_detail_waiting_screen.dart';
 import 'c15_sms_request_screen.dart';
@@ -24,6 +28,9 @@ class C01HomeScreen extends StatelessWidget {
     builder: (context, _) => _page(context),
   );
   Widget _page(BuildContext context) {
+    final unreadCount = reliefRepository.notices
+        .where((n) => n['read'] != true)
+        .length;
     return Scaffold(
       backgroundColor: AppColors.canvas,
       appBar: AppHeader(
@@ -40,27 +47,38 @@ class C01HomeScreen extends StatelessWidget {
                   size: 26,
                   color: AppColors.textPrimary,
                 ),
-                Positioned(
-                  right: -2,
-                  top: -2,
-                  child: Container(
-                    padding: const EdgeInsets.all(4),
-                    decoration: const BoxDecoration(
-                      color: AppColors.danger,
-                      shape: BoxShape.circle,
-                    ),
-                    child: Text(
-                      '${reliefRepository.notices.where((n) => n['read'] != true).length}',
-                      style: AppTypography.button.copyWith(
-                        fontSize: 10,
-                        height: 1,
+                if (reliefRepository.signedIn && unreadCount > 0)
+                  Positioned(
+                    right: -2,
+                    top: -2,
+                    child: Container(
+                      padding: const EdgeInsets.all(4),
+                      decoration: const BoxDecoration(
+                        color: AppColors.danger,
+                        shape: BoxShape.circle,
+                      ),
+                      child: Text(
+                        '$unreadCount',
+                        style: AppTypography.button.copyWith(
+                          fontSize: 10,
+                          height: 1,
+                        ),
                       ),
                     ),
                   ),
-                ),
               ],
             ),
-            onPressed: () => showNotices(context),
+            onPressed: () async {
+              if (!await ensureCitizenSignedIn(
+                context,
+                reason:
+                    'Đăng nhập để xem thông báo tiến độ yêu cầu và cảnh báo lũ.',
+              )) {
+                return;
+              }
+              if (!context.mounted) return;
+              await showNotices(context);
+            },
           ),
         ],
       ),
@@ -72,6 +90,82 @@ class C01HomeScreen extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                // Emergency Hotline Strip (112 / 114) - accessible immediately in Guest mode
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFEF2F2),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: const Color(0xFFFECACA),
+                    ),
+                  ),
+                  child: Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.phone_in_talk,
+                            size: 18,
+                            color: Color(0xFFDC2626),
+                          ),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              'Khẩn cấp: 112 (Cứu nạn) • 114 (Cứu hộ)',
+                              style: AppTypography.secondaryMedium.copyWith(
+                                color: const Color(0xFF991B1B),
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          TextButton(
+                            style: TextButton.styleFrom(
+                              foregroundColor: const Color(0xFFDC2626),
+                              minimumSize: const Size(56, 36),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 4,
+                              ),
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            onPressed: () => _dialHotline(context, '112'),
+                            child: const Text('Gọi 112'),
+                          ),
+                          TextButton(
+                            style: TextButton.styleFrom(
+                              foregroundColor: const Color(0xFFDC2626),
+                              minimumSize: const Size(56, 36),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 4,
+                              ),
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            onPressed: () => _dialHotline(context, '114'),
+                            child: const Text('Gọi 114'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+
+                const SizedBox(height: 12),
+
                 // Salutation Card
                 Container(
                   padding: const EdgeInsets.all(16),
@@ -87,7 +181,9 @@ class C01HomeScreen extends StatelessWidget {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              'Hỗ trợ khi ngập lụt',
+                              reliefRepository.signedIn
+                                  ? 'Xin chào, ${reliefRepository.account?['displayName'] ?? 'Người dân'}'
+                                  : 'Hỗ trợ khi ngập lụt (Chế độ Khách)',
                               style: AppTypography.secondaryMedium.copyWith(
                                 color: AppColors.primary,
                               ),
@@ -199,11 +295,50 @@ class C01HomeScreen extends StatelessWidget {
 
                 const SizedBox(height: 16),
 
-                // Primary Emergency Trigger Button (Min 56dp height, Deep River Teal, High Contrast) US-021
+                // 1) Prominent Red Emergency SOS Button
                 AppButton(
-                  text: 'Gửi yêu cầu cứu trợ',
+                  text: 'Báo cáo khẩn cấp (SOS)',
                   icon: Icons.sos,
-                  onPressed: () => _handleCreateRequest(context),
+                  type: AppButtonType.dangerSolid,
+                  onPressed: () => _handleCreateRequest(
+                    context,
+                    emergency: true,
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.only(top: 6, left: 4),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Icon(
+                        Icons.bolt,
+                        size: 16,
+                        color: Color(0xFFDC2626),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          'Nguy hiểm tính mạng — gửi nhanh 1 chạm',
+                          style: AppTypography.secondaryMedium.copyWith(
+                            fontSize: 13,
+                            color: const Color(0xFF991B1B),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+
+                const SizedBox(height: 14),
+
+                // 2) Primary Teal Regular Relief Request Button
+                AppButton(
+                  text: 'Gửi yêu cầu hỗ trợ (thường)',
+                  icon: Icons.volunteer_activism_outlined,
+                  onPressed: () => _handleCreateRequest(
+                    context,
+                    emergency: false,
+                  ),
                 ),
                 Padding(
                   padding: const EdgeInsets.only(top: 6, left: 4),
@@ -218,7 +353,7 @@ class C01HomeScreen extends StatelessWidget {
                       const SizedBox(width: 6),
                       Expanded(
                         child: Text(
-                          'Gửi yêu cầu cho bạn và những người cần hỗ trợ tại cùng địa điểm.',
+                          'Nhu yếu phẩm, thực phẩm, nước uống — điền chi tiết',
                           style: AppTypography.secondary.copyWith(fontSize: 13),
                         ),
                       ),
@@ -257,6 +392,31 @@ class C01HomeScreen extends StatelessWidget {
                                         'Yêu cầu #${shortRequestId(reliefRepository.active?['id'] ?? '')}',
                                         style: AppTypography.cardTitle,
                                       ),
+                                      if (reliefRepository.active?['isEmergency'] ==
+                                              true ||
+                                          reliefRepository
+                                                  .active?['data']?['isEmergency'] ==
+                                              true)
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                            vertical: 2,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: const Color(0xFFDC2626),
+                                            borderRadius: BorderRadius.circular(
+                                              4,
+                                            ),
+                                          ),
+                                          child: const Text(
+                                            'SOS KHẨN CẤP',
+                                            style: TextStyle(
+                                              color: Colors.white,
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.bold,
+                                            ),
+                                          ),
+                                        ),
                                       Container(
                                         padding: const EdgeInsets.symmetric(
                                           horizontal: 6,
@@ -450,11 +610,40 @@ class C01HomeScreen extends StatelessWidget {
 
   bool _hasActiveRequest() => reliefRepository.active != null;
 
-  void _handleCreateRequest(BuildContext context) {
-    if (!reliefRepository.signedIn) {
-      showFailure(context, 'Đăng nhập để gửi yêu cầu cứu trợ.');
-      return;
+  Future<void> _dialHotline(BuildContext context, String number) async {
+    try {
+      final ok = await launchUrl(Uri.parse('tel:$number'));
+      if (!ok && context.mounted) {
+        await Clipboard.setData(ClipboardData(text: number));
+        if (context.mounted) {
+          showFailure(
+            context,
+            'Đã sao chép số đường dây nóng $number vào khay nhớ tạm.',
+          );
+        }
+      }
+    } catch (_) {
+      await Clipboard.setData(ClipboardData(text: number));
+      if (context.mounted) {
+        showFailure(
+          context,
+          'Đã sao chép số đường dây nóng $number vào khay nhớ tạm.',
+        );
+      }
     }
+  }
+
+  Future<void> _handleCreateRequest(
+    BuildContext context, {
+    required bool emergency,
+  }) async {
+    final signedIn = await ensureCitizenSignedIn(
+      context,
+      reason: emergency
+          ? 'Đăng nhập hoặc đăng ký nhanh để gửi Báo cáo khẩn cấp (SOS) kèm số điện thoại liên lạc cứu nạn.'
+          : 'Đăng nhập hoặc đăng ký tài khoản Người dân để gửi yêu cầu hỗ trợ cứu trợ.',
+    );
+    if (!signedIn || !context.mounted) return;
     if (reliefRepository.operations.any((o) => o['kind'] != 'evidence')) {
       showFailure(
         context,
@@ -521,13 +710,18 @@ class C01HomeScreen extends StatelessWidget {
                   MaterialPageRoute(
                     builder: (_) => C08RequestDetailWaitingScreen(
                       requestId: activeRequestId,
-                      initialStatus: ReliefStatus.waiting,
+                      initialStatus: stageStatus(
+                        (reliefRepository.active?['stage'] ?? 'waiting')
+                            .toString(),
+                      ),
                       title: (reliefRepository.active?['types'] as List? ?? [])
                           .join(', '),
                       address:
-                          'Số 42, Thôn Nam Hài, Nam Phương Tiến, Chương Mỹ',
-                      people: 4,
-                      urgency: 'Cực kỳ khẩn cấp',
+                          reliefRepository.active?['address']?.toString(),
+                      people:
+                          (reliefRepository.active?['people'] as num?)?.toInt(),
+                      urgency:
+                          reliefRepository.active?['urgency']?.toString(),
                     ),
                   ),
                 );
@@ -541,7 +735,11 @@ class C01HomeScreen extends StatelessWidget {
     }
 
     Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => const C02RequestWizardStep1Screen()),
+      MaterialPageRoute(
+        builder: (_) => emergency
+            ? const C02EmergencySosScreen()
+            : const C02RequestWizardStep1Screen(),
+      ),
     );
   }
 }

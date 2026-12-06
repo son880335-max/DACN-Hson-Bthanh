@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../../core/data/api_client.dart';
 import '../../../core/data/relief_repository.dart';
 import '../../../core/data/request_draft.dart';
 import '../../../core/data/request_presentation.dart';
@@ -10,6 +11,7 @@ import '../../../core/theme/app_typography.dart';
 import '../../../core/widgets/app_button.dart';
 import '../../../core/widgets/app_header.dart';
 import 'c08_request_detail_waiting_screen.dart';
+import 'c21_data_privacy_screen.dart';
 
 class C06RequestWizardStep4ReviewSubmitScreen extends StatefulWidget {
   final List<String> reliefTypes;
@@ -48,12 +50,26 @@ class _C06RequestWizardStep4ReviewSubmitScreenState
     if (_isSubmitting) return;
     setState(() => _isSubmitting = true);
     try {
+      String? deferredConsentVersion;
       if (_consentAgreed) {
         try {
-          await reliefRepository.api.json('POST', '/auth/consent', body: {'version': '2026.1'});
-        } catch (_) {}
+          await reliefRepository.recordConsent(version: '2026.1');
+        } on ApiFailure catch (error) {
+          if (error.status == 0) {
+            // Ngoại tuyến: ghi nhận đồng ý vào hàng đợi cục bộ để gửi trước yêu cầu khi có mạng.
+            deferredConsentVersion = '2026.1';
+          } else {
+            rethrow;
+          }
+        }
       }
-      final result = await reliefRepository.submit(_draft);
+      final wasEmergency = _draft.values['isEmergency'] == true;
+      _draft.values['isEmergency'] = wasEmergency;
+      _draft.values['legalBasis'] = wasEmergency ? 'vital_interest' : 'consent';
+      final result = await reliefRepository.submit(
+        _draft,
+        pendingConsentVersion: deferredConsentVersion,
+      );
       if (!mounted) return;
       if (result['pending'] == true) {
         showFailure(
@@ -233,7 +249,7 @@ class _C06RequestWizardStep4ReviewSubmitScreenState
                     ),
                     const SizedBox(height: 20),
 
-                    // Thông báo và ô đồng ý sử dụng dữ liệu (US-101 / Riêng tư tối thiểu)
+                    // Thông báo và ô đồng ý sử dụng dữ liệu (Luật BVDLCN 2025)
                     Container(
                       padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
@@ -241,21 +257,54 @@ class _C06RequestWizardStep4ReviewSubmitScreenState
                         borderRadius: BorderRadius.circular(12),
                         border: Border.all(color: AppColors.borderSubtle),
                       ),
-                      child: Row(
+                      child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Checkbox(
-                            value: _consentAgreed,
-                            activeColor: AppColors.primary,
-                            onChanged: (val) =>
-                                setState(() => _consentAgreed = val ?? false),
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Checkbox(
+                                value: _consentAgreed,
+                                activeColor: AppColors.primary,
+                                onChanged: (val) =>
+                                    setState(() => _consentAgreed = val ?? false),
+                              ),
+                              Expanded(
+                                child: Padding(
+                                  padding: const EdgeInsets.only(top: 8),
+                                  child: Text(
+                                    'Tôi đồng ý cung cấp số điện thoại và vị trí để đội cứu hộ tiếp cận hỗ trợ khẩn cấp (theo Luật BVDLCN 2025).',
+                                    style: AppTypography.secondaryMedium,
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
-                          Expanded(
-                            child: Padding(
-                              padding: const EdgeInsets.only(top: 8),
-                              child: Text(
-                                'Tôi đồng ý cung cấp số điện thoại và vị trí để đội cứu hộ tiếp cận hỗ trợ khẩn cấp.',
-                                style: AppTypography.secondaryMedium,
+                          Padding(
+                            padding: const EdgeInsets.only(left: 12),
+                            child: TextButton.icon(
+                              style: TextButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 4,
+                                  vertical: 2,
+                                ),
+                                minimumSize: Size.zero,
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              ),
+                              onPressed: () {
+                                Navigator.of(context).push(
+                                  MaterialPageRoute(
+                                    builder: (_) =>
+                                        const C21DataPrivacyScreen(),
+                                  ),
+                                );
+                              },
+                              icon: const Icon(
+                                Icons.privacy_tip_outlined,
+                                size: 16,
+                              ),
+                              label: const Text(
+                                'Xem Chính sách bảo vệ dữ liệu cá nhân',
                               ),
                             ),
                           ),

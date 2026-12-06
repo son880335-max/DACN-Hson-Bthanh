@@ -29,6 +29,7 @@ class _C13FloodMapScreenState extends State<C13FloodMapScreen> {
   Map<String, dynamic>? _myRequest;
   String? _generatedAt;
   bool _loading = true;
+  bool _wasSignedIn = false;
 
   bool get _isAdmin => reliefRepository.account?['role'] == 'admin';
   bool get _isRescue => reliefRepository.account?['role'] == 'rescue';
@@ -36,34 +37,63 @@ class _C13FloodMapScreenState extends State<C13FloodMapScreen> {
   @override
   void initState() {
     super.initState();
-    reliefRepository.loadCatalogs().then((_) {
-      if (mounted) setState(() {});
-    });
+    _wasSignedIn = reliefRepository.signedIn;
+    reliefRepository.addListener(_onAuthStateChanged);
+    if (reliefRepository.signedIn) {
+      reliefRepository.loadCatalogs().then((_) {
+        if (mounted) setState(() {});
+      });
+    }
     _load();
+  }
+
+  @override
+  void dispose() {
+    reliefRepository.removeListener(_onAuthStateChanged);
+    super.dispose();
+  }
+
+  void _onAuthStateChanged() {
+    if (!mounted) return;
+    final nowSignedIn = reliefRepository.signedIn;
+    if (nowSignedIn != _wasSignedIn) {
+      _wasSignedIn = nowSignedIn;
+      if (nowSignedIn) {
+        reliefRepository.loadCatalogs().then((_) {
+          if (mounted) setState(() {});
+        });
+      }
+      _load();
+    }
   }
 
   Future<void> _load() async {
     setState(() => _loading = true);
     try {
-      final overview = await reliefRepository.mapOverview(
-        severity: _severityFilter,
-        type: _typeFilter,
-        urgency: _urgencyFilter,
-      );
+      final overview = reliefRepository.signedIn
+          ? await reliefRepository.mapOverview(
+              severity: _severityFilter,
+              type: _typeFilter,
+              urgency: _urgencyFilter,
+            )
+          : await reliefRepository.publicMapOverview(
+              severity: _severityFilter,
+            );
       List<Map<String, dynamic>> waiting = [];
-      if (_isRescue && _showWaitingTasks) {
+      if (reliefRepository.signedIn && _isRescue && _showWaitingTasks) {
         try {
           waiting = await reliefRepository.mapWaitingTasks();
         } catch (_) {}
       }
       if (!mounted) return;
       setState(() {
-        _heatPoints = (_isAdmin || _isRescue)
+        _heatPoints = (reliefRepository.signedIn && (_isAdmin || _isRescue))
             ? (overview['heatPoints'] as List? ?? [])
                   .map((e) => Map<String, dynamic>.from(e as Map))
                   .toList()
             : [];
-        _myRequest = overview['myRequest'] is Map
+        _myRequest =
+            reliefRepository.signedIn && overview['myRequest'] is Map
             ? Map<String, dynamic>.from(overview['myRequest'] as Map)
             : null;
         _hazards = (overview['hazards'] as List? ?? [])

@@ -330,16 +330,46 @@ class _M02AdminDashboardScreenState extends State<M02AdminDashboardScreen> {
   Widget _buildUrgentItem(BuildContext context, Json item) {
     final types = (item['types'] as List? ?? []).join(', ');
     final status = (item['status'] ?? 'waiting').toString();
+    final isEmergency =
+        item['isEmergency'] == true || item['data']?['isEmergency'] == true;
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: AppColors.surface,
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: AppColors.borderSubtle),
+        border: Border.all(
+          color: isEmergency ? const Color(0xFFDC2626) : AppColors.borderSubtle,
+          width: isEmergency ? 1.5 : 1.0,
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (isEmergency) ...[
+            Container(
+              margin: const EdgeInsets.only(bottom: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: const Color(0xFFDC2626),
+                borderRadius: BorderRadius.circular(6),
+              ),
+              child: const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.sos, size: 14, color: Colors.white),
+                  SizedBox(width: 4),
+                  Text(
+                    'SOS KHẨN CẤP',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
           Row(
             children: [
               Expanded(

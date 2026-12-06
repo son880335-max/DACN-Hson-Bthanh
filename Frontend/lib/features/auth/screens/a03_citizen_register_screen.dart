@@ -7,10 +7,16 @@ import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../core/widgets/app_button.dart';
 import '../../../core/widgets/app_header.dart';
+import '../../citizen/screens/c21_data_privacy_screen.dart';
 import 'a04_otp_verification_screen.dart';
 
 class A03CitizenRegisterScreen extends StatefulWidget {
-  const A03CitizenRegisterScreen({super.key});
+  final bool returnResultOnSuccess;
+
+  const A03CitizenRegisterScreen({
+    super.key,
+    this.returnResultOnSuccess = false,
+  });
 
   @override
   State<A03CitizenRegisterScreen> createState() =>
@@ -24,6 +30,7 @@ class _A03CitizenRegisterScreenState extends State<A03CitizenRegisterScreen> {
   final _confirmPasswordController = TextEditingController();
   final _addressController = TextEditingController();
   bool _obscurePassword = true;
+  bool _consentAgreed = false;
   bool _isLoading = false;
 
   @override
@@ -58,10 +65,22 @@ class _A03CitizenRegisterScreenState extends State<A03CitizenRegisterScreen> {
       showFailure(context, 'Mật khẩu xác nhận không khớp.');
       return;
     }
+    if (!_consentAgreed) {
+      showFailure(
+        context,
+        'Vui lòng đồng ý Chính sách bảo vệ dữ liệu cá nhân trước khi đăng ký.',
+      );
+      return;
+    }
 
     setState(() => _isLoading = true);
     try {
-      final res = await reliefRepository.register(phone, name, password);
+      final res = await reliefRepository.register(
+        phone,
+        name,
+        password,
+        consentVersion: '2026.1',
+      );
       if (!mounted) return;
       if (res['verification'] == 'verified') {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -70,7 +89,7 @@ class _A03CitizenRegisterScreenState extends State<A03CitizenRegisterScreen> {
             backgroundColor: AppColors.primary,
           ),
         );
-        Navigator.of(context).pop();
+        Navigator.of(context).pop(widget.returnResultOnSuccess ? phone : null);
       } else if (res['resendAfterSeconds'] != null) {
         final resendAfter = (res['resendAfterSeconds'] as num).toInt();
         final verified = await Navigator.of(context).push<bool>(
@@ -84,7 +103,7 @@ class _A03CitizenRegisterScreenState extends State<A03CitizenRegisterScreen> {
           ),
         );
         if (verified == true && mounted) {
-          Navigator.of(context).pop();
+          Navigator.of(context).pop(widget.returnResultOnSuccess ? phone : null);
         }
       } else {
         showFailure(context, 'Hệ thống xác minh số điện thoại tạm thời chưa sẵn sàng.');
@@ -215,7 +234,72 @@ class _A03CitizenRegisterScreenState extends State<A03CitizenRegisterScreen> {
                           prefixIcon: Icon(Icons.lock_outline),
                         ),
                       ),
-                      const SizedBox(height: 24),
+                      const SizedBox(height: 16),
+
+                      Container(
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: AppColors.canvas,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: AppColors.borderSubtle),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Checkbox(
+                                  value: _consentAgreed,
+                                  activeColor: AppColors.primary,
+                                  onChanged: (v) => setState(
+                                    () => _consentAgreed = v ?? false,
+                                  ),
+                                ),
+                                Expanded(
+                                  child: Padding(
+                                    padding: const EdgeInsets.only(top: 8),
+                                    child: Text(
+                                      'Tôi đồng ý Chính sách bảo vệ dữ liệu cá nhân (Luật BVDLCN 2025, phiên bản 2026.1) để xác thực tài khoản và phục vụ liên lạc cứu trợ.',
+                                      style: AppTypography.secondaryMedium,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            Padding(
+                              padding: const EdgeInsets.only(left: 12),
+                              child: TextButton.icon(
+                                style: TextButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 4,
+                                    vertical: 2,
+                                  ),
+                                  minimumSize: Size.zero,
+                                  tapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
+                                ),
+                                onPressed: () {
+                                  Navigator.of(context).push(
+                                    MaterialPageRoute(
+                                      builder: (_) =>
+                                          const C21DataPrivacyScreen(),
+                                    ),
+                                  );
+                                },
+                                icon: const Icon(
+                                  Icons.privacy_tip_outlined,
+                                  size: 16,
+                                ),
+                                label: const Text(
+                                  'Xem Chính sách bảo vệ dữ liệu cá nhân',
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 20),
 
                       AppButton(
                         text: 'Tiếp tục',
