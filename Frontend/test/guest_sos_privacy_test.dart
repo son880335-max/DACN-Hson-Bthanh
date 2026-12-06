@@ -13,6 +13,7 @@ import 'package:flood_relief_app/core/data/relief_repository.dart';
 import 'package:flood_relief_app/core/data/request_draft.dart';
 import 'package:flood_relief_app/core/data/vault.dart';
 import 'package:flood_relief_app/core/data/vault_web.dart' show MemoryVault;
+import 'package:flood_relief_app/core/data/place_search.dart';
 import 'package:flood_relief_app/core/theme/app_theme.dart';
 import 'package:flood_relief_app/core/widgets/app_button.dart';
 import 'package:flood_relief_app/features/admin/screens/m02_admin_dashboard_screen.dart';
@@ -22,7 +23,6 @@ import 'package:flood_relief_app/features/citizen/screens/c02_emergency_sos_scre
 import 'package:flood_relief_app/features/citizen/screens/c06_request_wizard_step4_review_submit_screen.dart';
 import 'package:flood_relief_app/features/citizen/screens/c07_my_requests_screen.dart';
 import 'package:flood_relief_app/features/citizen/screens/c20_profile_screen.dart';
-import 'package:flood_relief_app/features/citizen/screens/c21_data_privacy_screen.dart';
 import 'package:flood_relief_app/features/citizen/screens/citizen_shell_screen.dart';
 import 'package:flood_relief_app/features/dispatch/dispatch_screen.dart';
 import 'package:flood_relief_app/features/rescue/screens/r17_offline_download_screen.dart';
@@ -87,7 +87,9 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(calls, isEmpty);
-    expect(find.textContaining('112'), findsWidgets);
+    expect(find.textContaining('112'), findsNothing);
+    expect(find.textContaining('Chế độ Khách'), findsNothing);
+    expect(find.text('Mất mạng? Gửi tin nhắn SMS cứu trợ'), findsOneWidget);
 
     // 1. Tap SOS -> blocked by ensureCitizenSignedIn dialog -> dismiss
     await tester.tap(find.widgetWithText(AppButton, 'Báo cáo khẩn cấp (SOS)'));
@@ -97,7 +99,7 @@ void main() {
     await tester.pumpAndSettle();
 
     // 2. Tap Normal Request -> blocked by ensureCitizenSignedIn dialog
-    final normalBtn = find.widgetWithText(AppButton, 'Gửi yêu cầu hỗ trợ (thường)');
+    final normalBtn = find.widgetWithText(AppButton, 'Gửi yêu cầu hỗ trợ');
     await tester.ensureVisible(normalBtn);
     await tester.tap(normalBtn);
     await tester.pumpAndSettle();
@@ -135,10 +137,11 @@ void main() {
     expect(find.text('Đăng nhập để theo dõi yêu cầu'), findsOneWidget);
     expect(calls.length, callsBeforeC07);
 
-    // 7. C20ProfileScreen when !signedIn shows Guest banner and Rescue/Admin portal (no guest for Rescue/Admin)
+    // 7. C20ProfileScreen when !signedIn shows clean login card and Rescue/Admin portal (no vertical/horizontal mismatch on A01)
     await tester.pumpWidget(MaterialApp(theme: AppTheme.lightTheme, home: const C20ProfileScreen()));
     await tester.pumpAndSettle();
-    expect(find.text('Chế độ Khách (Người dân)'), findsOneWidget);
+    expect(find.text('Chưa đăng nhập'), findsOneWidget);
+    expect(find.textContaining('Chế độ Khách'), findsNothing);
     final portalBtn = find.text('Cổng Đội cứu hộ / Quản trị viên');
     await tester.ensureVisible(portalBtn);
     await tester.tap(portalBtn);
@@ -147,7 +150,9 @@ void main() {
     expect(find.byType(A01RoleSelectionScreen), findsOneWidget);
     expect(find.text('Đội cứu hộ'), findsOneWidget);
     expect(find.text('Dành cho quản trị viên'), findsOneWidget);
-    expect(find.textContaining('Chế độ khách cho Đội cứu hộ'), findsNothing);
+    expect(find.textContaining('112'), findsNothing);
+    expect(find.widgetWithText(AppButton, 'Đăng nhập'), findsNWidgets(2));
+    expect(find.widgetWithText(AppButton, 'Đăng ký đội cứu hộ'), findsOneWidget);
   });
 
   testWidgets('C02EmergencySosScreen submits isEmergency=true & legalBasis=vital_interest in 1 tap', (tester) async {
@@ -245,8 +250,9 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.textContaining('112'), findsWidgets);
-    expect(find.textContaining('114'), findsWidgets);
+    expect(find.textContaining('112'), findsNothing);
+    expect(find.textContaining('114'), findsNothing);
+    expect(find.textContaining('Luật Bảo vệ dữ liệu cá nhân'), findsNothing);
 
     final sosBtn = find.widgetWithText(AppButton, 'GỬI BÁO CÁO KHẨN CẤP (SOS)');
     await tester.ensureVisible(sosBtn);
@@ -703,7 +709,7 @@ void main() {
     expect(find.textContaining('+84912345888'), findsOneWidget);
   });
 
-  testWidgets('PDPL 2025 rights on C20 & C21: export my-data, withdraw consent, and delete account', (tester) async {
+  testWidgets('C20ProfileScreen supports simple account deletion and PlaceSearchService falls back to 34 provinces', (tester) async {
     await tester.binding.setSurfaceSize(const Size(420, 960));
     addTearDown(() => tester.binding.setSurfaceSize(null));
 
@@ -725,22 +731,6 @@ void main() {
               headers: jsonHeaders,
             );
           }
-          if (req.method == 'GET' && req.url.path.endsWith('/auth/my-data')) {
-            return http.Response(
-              jsonEncode({
-                'exportedAt': '2026-12-06T00:00:00Z',
-                'account': {'id': 'cit-pdpl', 'displayName': 'Chủ Thể Dữ Liệu'},
-                'requests': [],
-                'team': null,
-                'recentAccessAudits': [],
-              }),
-              200,
-              headers: jsonHeaders,
-            );
-          }
-          if (req.method == 'DELETE' && req.url.path.endsWith('/auth/consent')) {
-            return http.Response(jsonEncode({'withdrawn': true, 'withdrawnAt': '2026-12-06T00:00:00Z'}), 200, headers: jsonHeaders);
-          }
           if (req.method == 'DELETE' && req.url.path.endsWith('/auth/account')) {
             deleteBody = req.body;
             return http.Response(jsonEncode({'deleted': true}), 200, headers: jsonHeaders);
@@ -756,33 +746,14 @@ void main() {
       reliefRepository = original;
     });
 
-    await tester.pumpWidget(MaterialApp(theme: AppTheme.lightTheme, home: const C21DataPrivacyScreen()));
+    await tester.pumpWidget(MaterialApp(theme: AppTheme.lightTheme, home: const C20ProfileScreen()));
     await tester.pumpAndSettle();
 
-    // 1. Export my-data
-    final exportTile = find.text('Xem / Tải dữ liệu cá nhân của tôi');
-    await tester.scrollUntilVisible(exportTile, 300);
-    await tester.pumpAndSettle();
-    await tester.tap(exportTile);
-    await tester.pump();
-    await tester.pump(const Duration(seconds: 1));
-    expect(find.text('Dữ liệu cá nhân của tôi'), findsOneWidget);
-    expect(calls, contains('GET /api/v1/auth/my-data'));
-    await tester.tap(find.text('Đóng'));
-    await tester.pumpAndSettle();
+    expect(find.textContaining('Luật BVDLCN'), findsNothing);
+    expect(find.text('Xem / Tải dữ liệu cá nhân của tôi'), findsNothing);
+    expect(find.text('Rút lại sự đồng ý xử lý dữ liệu'), findsNothing);
 
-    // 2. Withdraw consent
-    final withdrawTile = find.text('Rút lại sự đồng ý xử lý dữ liệu');
-    await tester.scrollUntilVisible(withdrawTile, 300);
-    await tester.pumpAndSettle();
-    await tester.tap(withdrawTile);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Xác nhận rút đồng ý'));
-    await tester.pumpAndSettle();
-    expect(calls, contains('DELETE /api/v1/auth/consent'));
-
-    // 3. Delete account -> navigates to Guest CitizenShellScreen
-    final deleteTile = find.text('Xóa tài khoản & ẩn danh dữ liệu');
+    final deleteTile = find.text('Xóa tài khoản');
     await tester.scrollUntilVisible(deleteTile, 300);
     await tester.pumpAndSettle();
     await tester.tap(deleteTile);
@@ -791,7 +762,7 @@ void main() {
     await tester.enterText(find.descendant(of: find.byType(AlertDialog), matching: find.byType(TextField)), 'Secret123!');
     await tester.tap(find.descendant(of: find.byType(AlertDialog), matching: find.byType(Checkbox)));
     await tester.pumpAndSettle();
-    await tester.tap(find.descendant(of: find.byType(AlertDialog), matching: find.text('Xóa tài khoản')));
+    await tester.tap(find.descendant(of: find.byType(AlertDialog), matching: find.widgetWithText(FilledButton, 'Xóa tài khoản')));
     await tester.pumpAndSettle();
 
     expect(calls, contains('DELETE /api/v1/auth/account'));
@@ -799,5 +770,13 @@ void main() {
     expect(deleteBody, contains('Secret123!'));
     expect(reliefRepository.signedIn, isFalse);
     expect(find.byType(CitizenShellScreen), findsOneWidget);
+
+    // Offline place search fallback covers 34 Vietnam provinces
+    final offlineSearch = PlaceSearchService(
+      client: MockClient((_) async => throw const SocketException('offline')),
+    );
+    final suggestions = await offlineSearch.search('Ha Noi');
+    expect(suggestions, isNotEmpty);
+    expect(suggestions.first.displayName, 'Thành phố Hà Nội');
   });
 }

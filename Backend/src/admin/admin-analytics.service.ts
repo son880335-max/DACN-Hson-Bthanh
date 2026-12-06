@@ -30,6 +30,7 @@ export class AdminAnalyticsService {
            COUNT(*) FILTER (WHERE r.stage = 'waiting' AND r.verification <> 'invalid')::int AS waiting,
            COUNT(*) FILTER (WHERE r.stage = 'waiting' AND r.verification = 'pending')::int AS pending_verification,
            COUNT(*) FILTER (WHERE r.stage = 'waiting' AND r.verification = 'needs_info')::int AS needs_info,
+           COUNT(*) FILTER (WHERE r.is_emergency = true AND r.stage IN ('waiting', 'accepted') AND r.verification <> 'invalid')::int AS emergency_open,
            COUNT(*) FILTER (WHERE r.stage = 'accepted')::int AS active,
            COUNT(*) FILTER (WHERE r.stage = 'accepted' AND a.progress = 'accepted')::int AS accepted_only,
            COUNT(*) FILTER (WHERE r.stage = 'accepted' AND a.progress = 'travelling')::int AS travelling,
@@ -38,37 +39,80 @@ export class AdminAnalyticsService {
            COUNT(*) FILTER (WHERE r.stage = 'cancelled')::int AS cancelled,
            COUNT(*) FILTER (WHERE r.verification = 'invalid')::int AS invalid
          FROM relief_requests r
-         LEFT JOIN assignments a ON a.request_id = COALESCE(r.primary_request_id, r.id) AND a.ended_at IS NULL`,
+         LEFT JOIN assignments a ON a.request_id = r.id AND a.ended_at IS NULL
+         WHERE r.primary_request_id IS NULL`,
       ),
       this.db.pool.query(
         `SELECT COALESCE(NULLIF(r.data->>'urgency', ''), 'Khác') AS urgency,
            COUNT(*)::int AS total,
            COUNT(*) FILTER (WHERE r.stage IN ('waiting', 'accepted'))::int AS open_count
          FROM relief_requests r
-         WHERE r.verification <> 'invalid' AND r.stage <> 'cancelled'
+         WHERE r.primary_request_id IS NULL
+           AND r.verification <> 'invalid'
+           AND r.stage <> 'cancelled'
          GROUP BY 1
          ORDER BY open_count DESC, total DESC`,
       ),
       this.db.pool.query(
-        `SELECT COALESCE(
-           NULLIF(TRIM(split_part(COALESCE(r.data->>'address', ''), ',',
-             GREATEST(1, array_length(string_to_array(COALESCE(r.data->>'address', ''), ','), 1)))), ''),
-           'Chưa rõ khu vực'
-         ) AS area,
-         COUNT(*)::int AS total,
-         COUNT(*) FILTER (WHERE r.stage IN ('waiting', 'accepted'))::int AS open_count,
-         COUNT(*) FILTER (WHERE r.stage = 'completed')::int AS completed_count
-         FROM relief_requests r
-         WHERE r.verification <> 'invalid'
-         GROUP BY 1
+        `SELECT area,
+           COUNT(*)::int AS total,
+           COUNT(*) FILTER (WHERE stage IN ('waiting', 'accepted'))::int AS open_count,
+           COUNT(*) FILTER (WHERE stage = 'completed')::int AS completed_count
+         FROM (
+           SELECT r.stage,
+             CASE
+               WHEN COALESCE(r.data->>'address', '') ~ '^Vị trí GPS \\('
+                 OR COALESCE(r.data->>'address', '') ~ '^\\s*\\(?\\s*-?\\d+(\\.\\d+)?\\s*,\\s*-?\\d+(\\.\\d+)?\\s*\\)?\\s*$'
+                 THEN 'Theo tọa độ GPS'
+               ELSE COALESCE(
+                 NULLIF(
+                   TRIM(
+                     split_part(
+                       regexp_replace(
+                         regexp_replace(COALESCE(r.data->>'address', ''), ',\\s*Việt Nam\\s*$', '', 'i'),
+                         ',\\s*\\d{5,6}\\s*$',
+                         ''
+                       ),
+                       ',',
+                       GREATEST(
+                         1,
+                         array_length(
+                           string_to_array(
+                             regexp_replace(
+                               regexp_replace(COALESCE(r.data->>'address', ''), ',\\s*Việt Nam\\s*$', '', 'i'),
+                               ',\\s*\\d{5,6}\\s*$',
+                               ''
+                             ),
+                             ','
+                           ),
+                           1
+                         )
+                       )
+                     )
+                   ),
+                   ''
+                 ),
+                 'Chưa rõ khu vực'
+               )
+             END AS area
+           FROM relief_requests r
+           WHERE r.primary_request_id IS NULL
+             AND r.verification <> 'invalid'
+         ) sub
+         GROUP BY area
          ORDER BY open_count DESC, total DESC
          LIMIT 12`,
       ),
       this.db.pool.query(
         `SELECT
-           COUNT(*) FILTER (WHERE status = 'pending')::int AS pending_teams,
-           COUNT(*) FILTER (WHERE status = 'approved')::int AS approved_teams
-         FROM rescue_teams`,
+           COUNT(*) FILTER (WHERE COALESCE(t.status, CASE WHEN a.team_approved THEN 'approved' ELSE 'pending' END) = 'pending')::int AS pending_teams,
+           COUNT(*) FILTER (WHERE COALESCE(t.status, CASE WHEN a.team_approved THEN 'approved' ELSE 'pending' END) = 'approved')::int AS approved_teams
+         FROM accounts a
+         LEFT JOIN rescue_teams t ON t.account_id = a.id
+         WHERE a.role = 'rescue'
+           AND a.deleted_at IS NULL
+           AND a.locked_at IS NULL
+           AND a.phone_verified_at IS NOT NULL`,
       ),
       this.db.pool.query(
         `SELECT r.id, r.stage, r.verification, r.data, r.is_emergency, r.legal_basis, r.created_at,
@@ -97,6 +141,7 @@ export class AdminAnalyticsService {
         waiting: Number(s.waiting ?? 0),
         pendingVerification: Number(s.pending_verification ?? 0),
         needsInfo: Number(s.needs_info ?? 0),
+        emergencyOpen: Number(s.emergency_open ?? 0),
         active: Number(s.active ?? 0),
         accepted: Number(s.accepted_only ?? 0),
         travelling: Number(s.travelling ?? 0),

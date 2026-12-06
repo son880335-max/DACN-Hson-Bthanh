@@ -83,17 +83,25 @@ void main() {
     expect(find.text('Đã sao chép cú pháp SMS cứu trợ.'), findsOneWidget);
   });
 
-  testWidgets('C20ProfileScreen lets citizen configure SMS PIN', (tester) async {
+  testWidgets('C15SmsRequestScreen defaults to no PIN when requirePin=false and C20 removes SMS & PIN items', (tester) async {
     tester.view.physicalSize = const Size(800, 1400);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
 
-    String? savedPin;
     final mockApi = ApiClient(
       client: MockClient((req) async {
-        if (req.method == 'PUT' && req.url.path.endsWith('/auth/sms-pin')) {
-          savedPin = (jsonDecode(req.body) as Map)['pin']?.toString();
-          return http.Response(jsonEncode({'updated': true}), 200);
+        if (req.method == 'GET' && req.url.path.endsWith('/sms/config')) {
+          return http.Response(
+            jsonEncode({
+              'gatewayPhone': '0900112233',
+              'gatewayConfigured': true,
+              'requirePin': false,
+              'hasSmsPin': false,
+              'simulatorEnabled': false,
+            }),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
         }
         return http.Response('{}', 200);
       }),
@@ -102,19 +110,17 @@ void main() {
     reliefRepository = ReliefRepository(api: mockApi)
       ..account = {'id': 'c1', 'role': 'citizen', 'phone': '+84912345678', 'displayName': 'An'};
 
+    await tester.pumpWidget(const MaterialApp(home: C15SmsRequestScreen()));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'Thôn Nam Hải');
+    await tester.pump();
+    expect(find.textContaining('CUUTRO KC 1 CUU HO | Thon Nam Hai'), findsOneWidget);
+
     await tester.pumpWidget(const MaterialApp(home: C20ProfileScreen()));
     await tester.pumpAndSettle();
 
-    final pinTile = find.text('Thiết lập mã PIN SMS cứu trợ');
-    await tester.ensureVisible(pinTile);
-    await tester.tap(pinTile);
-    await tester.pumpAndSettle();
-
-    await tester.enterText(find.byType(TextField), '5678');
-    await tester.tap(find.text('Lưu mã PIN'));
-    await tester.pumpAndSettle();
-
-    expect(savedPin, '5678');
+    expect(find.text('Gửi yêu cầu cứu trợ qua SMS'), findsNothing);
+    expect(find.text('Thiết lập mã PIN SMS cứu trợ'), findsNothing);
 
     final contactTile = find.text('Liên hệ góp ý / Báo lỗi kỹ thuật');
     await tester.ensureVisible(contactTile);

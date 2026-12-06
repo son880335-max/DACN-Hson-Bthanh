@@ -1,19 +1,16 @@
-import '../../../core/data/request_presentation.dart';
-
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
-import 'package:url_launcher/url_launcher.dart';
 
-import '../../../core/widgets/auth_guard.dart';
-import '../../../core/widgets/notices_dialog.dart';
 import '../../../core/data/relief_repository.dart';
-import '../../../core/widgets/sync_status.dart';
-
+import '../../../core/data/request_presentation.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../core/widgets/app_button.dart';
 import '../../../core/widgets/app_header.dart';
+import '../../../core/widgets/auth_guard.dart';
+import '../../../core/widgets/notices_dialog.dart';
 import '../../../core/widgets/status_chip.dart';
+import '../../../core/widgets/sync_status.dart';
+import '../../auth/screens/a02_citizen_login_screen.dart';
 import 'c02_emergency_sos_screen.dart';
 import 'c02_request_wizard_step1_screen.dart';
 import 'c08_request_detail_waiting_screen.dart';
@@ -27,16 +24,34 @@ class C01HomeScreen extends StatelessWidget {
     listenable: reliefRepository,
     builder: (context, _) => _page(context),
   );
+
   Widget _page(BuildContext context) {
     final unreadCount = reliefRepository.notices
         .where((n) => n['read'] != true)
         .length;
+    final signedIn = reliefRepository.signedIn;
+    final displayName =
+        (reliefRepository.account?['displayName'] ?? '').toString().trim();
+
     return Scaffold(
       backgroundColor: AppColors.canvas,
       appBar: AppHeader(
         title: 'Cứu trợ lũ lụt',
         showBackButton: false,
         actions: [
+          if (!signedIn)
+            TextButton(
+              onPressed: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => const A02CitizenLoginScreen(
+                      returnResultOnSuccess: true,
+                    ),
+                  ),
+                );
+              },
+              child: const Text('Đăng nhập'),
+            ),
           IconButton(
             tooltip: 'Thông báo yêu cầu',
             icon: Stack(
@@ -47,7 +62,7 @@ class C01HomeScreen extends StatelessWidget {
                   size: 26,
                   color: AppColors.textPrimary,
                 ),
-                if (reliefRepository.signedIn && unreadCount > 0)
+                if (signedIn && unreadCount > 0)
                   Positioned(
                     right: -2,
                     top: -2,
@@ -90,83 +105,7 @@ class C01HomeScreen extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                // Emergency Hotline Strip (112 / 114) - accessible immediately in Guest mode
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 10,
-                  ),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFFEF2F2),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                      color: const Color(0xFFFECACA),
-                    ),
-                  ),
-                  child: Wrap(
-                    alignment: WrapAlignment.spaceBetween,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    spacing: 8,
-                    runSpacing: 6,
-                    children: [
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(
-                            Icons.phone_in_talk,
-                            size: 18,
-                            color: Color(0xFFDC2626),
-                          ),
-                          const SizedBox(width: 6),
-                          Flexible(
-                            child: Text(
-                              'Khẩn cấp: 112 (Cứu nạn) • 114 (Cứu hộ)',
-                              style: AppTypography.secondaryMedium.copyWith(
-                                color: const Color(0xFF991B1B),
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          TextButton(
-                            style: TextButton.styleFrom(
-                              foregroundColor: const Color(0xFFDC2626),
-                              minimumSize: const Size(56, 36),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 4,
-                              ),
-                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                            ),
-                            onPressed: () => _dialHotline(context, '112'),
-                            child: const Text('Gọi 112'),
-                          ),
-                          TextButton(
-                            style: TextButton.styleFrom(
-                              foregroundColor: const Color(0xFFDC2626),
-                              minimumSize: const Size(56, 36),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 4,
-                              ),
-                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                            ),
-                            onPressed: () => _dialHotline(context, '114'),
-                            child: const Text('Gọi 114'),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-
-                const SizedBox(height: 12),
-
-                // Salutation Card
+                // Header chào gọn gàng
                 Container(
                   padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(
@@ -181,21 +120,22 @@ class C01HomeScreen extends StatelessWidget {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              reliefRepository.signedIn
-                                  ? 'Xin chào, ${reliefRepository.account?['displayName'] ?? 'Người dân'}'
-                                  : 'Hỗ trợ khi ngập lụt (Chế độ Khách)',
-                              style: AppTypography.secondaryMedium.copyWith(
-                                color: AppColors.primary,
-                              ),
+                              signedIn
+                                  ? 'Xin chào, ${displayName.isEmpty ? 'Người dân' : displayName}'
+                                  : 'Hỗ trợ cứu nạn & nhu yếu phẩm',
+                              style: AppTypography.cardTitle,
                             ),
-                            const SizedBox(height: 2),
+                            const SizedBox(height: 4),
                             Text(
-                              'Gửi yêu cầu và theo dõi tiến độ cứu trợ.',
-                              style: AppTypography.sectionTitle,
+                              signedIn
+                                  ? 'Bạn có thể gửi báo cáo khẩn cấp hoặc theo dõi tiến độ cứu trợ bên dưới.'
+                                  : 'Gửi yêu cầu cứu hộ nhanh và theo dõi lực lượng hỗ trợ quanh khu vực.',
+                              style: AppTypography.secondary,
                             ),
                           ],
                         ),
                       ),
+                      const SizedBox(width: 12),
                       Container(
                         width: 44,
                         height: 44,
@@ -212,159 +152,71 @@ class C01HomeScreen extends StatelessWidget {
                   ),
                 ),
 
-                const SizedBox(height: 14),
+                const SizedBox(height: 18),
 
-                // Offline Network Warning Banner
-                Container(
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFFFFBEB),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: const Color(0xFFFDE68A)),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Icon(
-                            Icons.wifi_off,
-                            color: AppColors.warning,
-                            size: 22,
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  'Khi mạng yếu hoặc mất kết nối',
-                                  style: AppTypography.cardTitle.copyWith(
-                                    fontSize: 17,
-                                    color: AppColors.warning,
-                                  ),
-                                ),
-                                const SizedBox(height: 4),
-                                Text(
-                                  'Bạn có thể soạn và lưu nháp, hoặc gửi yêu cầu qua tin nhắn SMS không cần Internet theo cú pháp hướng dẫn.',
-                                  style: AppTypography.secondary.copyWith(
-                                    color: const Color(0xFF92400E),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 10),
-                      Wrap(
-                        alignment: WrapAlignment.spaceBetween,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          Text(
-                            'Hoạt động cả khi mất 3G/4G',
-                            style: AppTypography.secondary.copyWith(
-                              fontSize: 13,
-                              fontStyle: FontStyle.italic,
-                            ),
-                          ),
-                          OutlinedButton.icon(
-                            onPressed: () {
-                              Navigator.of(context).push(
-                                MaterialPageRoute(
-                                  builder: (_) => const C15SmsRequestScreen(),
-                                ),
-                              );
-                            },
-                            icon: const Icon(Icons.sms, size: 18),
-                            label: const Text('Gửi SMS cứu trợ'),
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: AppColors.warning,
-                              side: const BorderSide(color: AppColors.warning),
-                              minimumSize: const Size(48, 48),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-
-                const SizedBox(height: 16),
-
-                // 1) Prominent Red Emergency SOS Button
+                // 1) Nút Báo cáo khẩn cấp (SOS)
                 AppButton(
                   text: 'Báo cáo khẩn cấp (SOS)',
                   icon: Icons.sos,
                   type: AppButtonType.dangerSolid,
+                  minHeight: 58,
                   onPressed: () => _handleCreateRequest(
                     context,
                     emergency: true,
                   ),
                 ),
-                Padding(
-                  padding: const EdgeInsets.only(top: 6, left: 4),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Icon(
-                        Icons.bolt,
-                        size: 16,
-                        color: Color(0xFFDC2626),
-                      ),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          'Nguy hiểm tính mạng — gửi nhanh 1 chạm',
-                          style: AppTypography.secondaryMedium.copyWith(
-                            fontSize: 13,
-                            color: const Color(0xFF991B1B),
-                          ),
-                        ),
-                      ),
-                    ],
+                const SizedBox(height: 6),
+                Text(
+                  'Dùng khi gặp nguy hiểm cần cứu hộ ngay.',
+                  style: AppTypography.secondary.copyWith(
+                    fontSize: 13,
+                    color: const Color(0xFF991B1B),
                   ),
                 ),
 
-                const SizedBox(height: 14),
+                const SizedBox(height: 16),
 
-                // 2) Primary Teal Regular Relief Request Button
+                // 2) Nút Gửi yêu cầu hỗ trợ
                 AppButton(
-                  text: 'Gửi yêu cầu hỗ trợ (thường)',
+                  text: 'Gửi yêu cầu hỗ trợ',
                   icon: Icons.volunteer_activism_outlined,
                   onPressed: () => _handleCreateRequest(
                     context,
                     emergency: false,
                   ),
                 ),
-                Padding(
-                  padding: const EdgeInsets.only(top: 6, left: 4),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Icon(
-                        Icons.info_outline,
-                        size: 16,
-                        color: AppColors.textSecondary,
-                      ),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          'Nhu yếu phẩm, thực phẩm, nước uống — điền chi tiết',
-                          style: AppTypography.secondary.copyWith(fontSize: 13),
+                const SizedBox(height: 6),
+                Text(
+                  'Cần lương thực, nước sạch, thuốc men hoặc hỗ trợ di dời.',
+                  style: AppTypography.secondary.copyWith(fontSize: 13),
+                ),
+
+                const SizedBox(height: 12),
+
+                // 3) Lối tắt SMS gọn 1 dòng bên dưới
+                Center(
+                  child: TextButton.icon(
+                    onPressed: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute(
+                          builder: (_) => const C15SmsRequestScreen(),
                         ),
-                      ),
-                    ],
+                      );
+                    },
+                    icon: const Icon(Icons.sms_outlined, size: 18),
+                    label: const Text('Mất mạng? Gửi tin nhắn SMS cứu trợ'),
+                    style: TextButton.styleFrom(
+                      foregroundColor: AppColors.primaryDark,
+                      minimumSize: const Size(48, 44),
+                    ),
                   ),
                 ),
 
-                const SizedBox(height: 20),
+                const SizedBox(height: 12),
 
                 const SyncStatus(),
-                // Active Ongoing Request Section
+
+                // Yêu cầu đang xử lý
                 if (reliefRepository.active != null)
                   Container(
                     padding: const EdgeInsets.all(16),
@@ -537,7 +389,7 @@ class C01HomeScreen extends StatelessWidget {
 
                 const SizedBox(height: 14),
 
-                // Saved Draft Recovery (US-021)
+                // Bản nháp đã lưu
                 if (reliefRepository.draft != null)
                   Container(
                     padding: const EdgeInsets.all(14),
@@ -566,13 +418,13 @@ class C01HomeScreen extends StatelessWidget {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                'Bản nháp yêu cầu cứu trợ',
+                                'Bản nháp chưa gửi',
                                 style: AppTypography.cardTitle.copyWith(
                                   fontSize: 17,
                                 ),
                               ),
                               Text(
-                                'Đã lưu trên thiết bị (chưa gửi)',
+                                'Đã lưu trên thiết bị',
                                 style: AppTypography.secondary.copyWith(
                                   fontSize: 14,
                                 ),
@@ -610,29 +462,6 @@ class C01HomeScreen extends StatelessWidget {
 
   bool _hasActiveRequest() => reliefRepository.active != null;
 
-  Future<void> _dialHotline(BuildContext context, String number) async {
-    try {
-      final ok = await launchUrl(Uri.parse('tel:$number'));
-      if (!ok && context.mounted) {
-        await Clipboard.setData(ClipboardData(text: number));
-        if (context.mounted) {
-          showFailure(
-            context,
-            'Đã sao chép số đường dây nóng $number vào khay nhớ tạm.',
-          );
-        }
-      }
-    } catch (_) {
-      await Clipboard.setData(ClipboardData(text: number));
-      if (context.mounted) {
-        showFailure(
-          context,
-          'Đã sao chép số đường dây nóng $number vào khay nhớ tạm.',
-        );
-      }
-    }
-  }
-
   Future<void> _handleCreateRequest(
     BuildContext context, {
     required bool emergency,
@@ -640,8 +469,8 @@ class C01HomeScreen extends StatelessWidget {
     final signedIn = await ensureCitizenSignedIn(
       context,
       reason: emergency
-          ? 'Đăng nhập hoặc đăng ký nhanh để gửi Báo cáo khẩn cấp (SOS) kèm số điện thoại liên lạc cứu nạn.'
-          : 'Đăng nhập hoặc đăng ký tài khoản Người dân để gửi yêu cầu hỗ trợ cứu trợ.',
+          ? 'Đăng nhập hoặc đăng ký để gửi báo cáo khẩn cấp kèm số điện thoại liên lạc.'
+          : 'Đăng nhập hoặc đăng ký tài khoản để gửi yêu cầu hỗ trợ.',
     );
     if (!signedIn || !context.mounted) return;
     if (reliefRepository.operations.any((o) => o['kind'] != 'evidence')) {
@@ -671,7 +500,7 @@ class C01HomeScreen extends StatelessWidget {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  'Không thể tạo thêm yêu cầu',
+                  'Đang có yêu cầu chưa xong',
                   style: AppTypography.cardTitle,
                 ),
               ),
@@ -689,7 +518,7 @@ class C01HomeScreen extends StatelessWidget {
               ),
               const SizedBox(height: 8),
               Text(
-                'Mỗi tài khoản có một yêu cầu đang mở. Bạn có thể gửi mới sau khi yêu cầu này hoàn thành hoặc được xác nhận hủy. Khi chưa có đội tiếp nhận, bạn có thể sửa yêu cầu hiện tại.',
+                'Mỗi tài khoản chỉ gửi được một yêu cầu đang mở tại cùng thời điểm. Khi chưa có đội tiếp nhận, bạn có thể chỉnh sửa trực tiếp yêu cầu này.',
                 style: AppTypography.secondary,
               ),
             ],

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../data/place_search.dart';
@@ -41,11 +43,13 @@ class _LocationPickerState extends State<LocationPicker> {
   double? _pointLat;
   double? _pointLon;
   final _searchCtrl = TextEditingController();
+  Timer? _debounce;
   List<PlaceSuggestion> _suggestions = const [];
   bool _searching = false;
   String? _pickedLabel;
   String? _error;
   late String _source;
+  double? _customZoom;
 
   @override
   void initState() {
@@ -57,25 +61,47 @@ class _LocationPickerState extends State<LocationPicker> {
 
   @override
   void dispose() {
+    _debounce?.cancel();
     _searchCtrl.dispose();
     super.dispose();
   }
 
-  void _choose(double latitude, double longitude, {String? label}) {
+  void _choose(double latitude, double longitude, {String? label, double? zoom}) {
+    FocusScope.of(context).unfocus();
     setState(() {
       _pointLat = latitude;
       _pointLon = longitude;
       _source = 'pin';
       _pickedLabel = label;
+      _customZoom = zoom;
       _suggestions = const [];
       _error = null;
     });
   }
 
-  Future<void> _searchPlaces() async {
+  void _onSearchChanged(String value) {
+    _debounce?.cancel();
+    final q = value.trim();
+    if (q.length < 2) {
+      if (_suggestions.isNotEmpty || _error != null) {
+        setState(() {
+          _suggestions = const [];
+          _error = null;
+        });
+      }
+      return;
+    }
+    _debounce = Timer(const Duration(milliseconds: 450), () {
+      if (mounted) _searchPlaces(silentMinLength: true);
+    });
+  }
+
+  Future<void> _searchPlaces({bool silentMinLength = false}) async {
     final query = _searchCtrl.text.trim();
     if (query.length < 2) {
-      setState(() => _error = 'Nhập ít nhất 2 ký tự để tìm địa điểm.');
+      if (!silentMinLength) {
+        setState(() => _error = 'Nhập ít nhất 2 ký tự để tìm địa điểm.');
+      }
       return;
     }
     setState(() {
@@ -89,7 +115,7 @@ class _LocationPickerState extends State<LocationPicker> {
         _suggestions = results;
         _searching = false;
         if (results.isEmpty) {
-          _error = 'Không tìm thấy địa điểm phù hợp. Hãy chạm trực tiếp lên bản đồ.';
+          _error = 'Không tìm thấy địa điểm phù hợp. Bạn có thể chạm trực tiếp lên bản đồ.';
         }
       });
     } catch (e) {
@@ -110,7 +136,7 @@ class _LocationPickerState extends State<LocationPicker> {
         !lon.isFinite ||
         lat.abs() > 90 ||
         lon.abs() > 180) {
-      setState(() => _error = 'Chạm lên bản đồ hoặc tìm địa điểm để chọn vị trí.');
+      setState(() => _error = 'Hãy tìm địa điểm hoặc chạm trực tiếp lên bản đồ để ghim.');
       return;
     }
     Navigator.pop(
@@ -122,159 +148,208 @@ class _LocationPickerState extends State<LocationPicker> {
   @override
   Widget build(BuildContext context) {
     final hasPin = _pointLat != null && _pointLon != null;
-    return AlertDialog(
-      title: Text(
-        widget.source == 'gps'
-            ? 'Kiểm tra vị trí GPS'
-            : 'Chọn vị trí cần cứu trợ',
-      ),
-      content: SizedBox(
-        width: 420,
-        child: SingleChildScrollView(
+    return Dialog.fullscreen(
+      child: Scaffold(
+        backgroundColor: AppColors.canvas,
+        appBar: AppBar(
+          backgroundColor: AppColors.surface,
+          foregroundColor: AppColors.textPrimary,
+          elevation: 0,
+          leading: IconButton(
+            tooltip: 'Đóng',
+            icon: const Icon(Icons.close),
+            onPressed: () => Navigator.pop(context),
+          ),
+          title: Text(
+            widget.source == 'gps' ? 'Kiểm tra vị trí' : 'Chọn vị trí trên bản đồ',
+            style: AppTypography.cardTitle,
+          ),
+        ),
+        body: SafeArea(
           child: Column(
-            mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text(
-                'Chạm lên bản đồ để ghim vị trí hoặc nhập tên địa điểm để tìm nhanh.',
-                style: AppTypography.secondary,
-              ),
-              if (widget.accuracyMetres?.isFinite == true) ...[
-                const SizedBox(height: 4),
-                Text(
-                  'Sai số GPS khoảng ${widget.accuracyMetres!.round()} m. Chạm bản đồ để chỉnh lại nếu cần.',
-                  style: AppTypography.secondary.copyWith(fontSize: 13),
-                ),
-              ],
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _searchCtrl,
-                      textInputAction: TextInputAction.search,
-                      onSubmitted: (_) => _searchPlaces(),
-                      decoration: const InputDecoration(
-                        hintText: 'Tìm tên đường, xã/phường, địa điểm...',
-                        prefixIcon: Icon(Icons.search),
-                        isDense: true,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  IconButton.filledTonal(
-                    tooltip: 'Tìm địa điểm',
-                    onPressed: _searching ? null : _searchPlaces,
-                    icon: _searching
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.search),
-                  ),
-                ],
-              ),
-              if (_suggestions.isNotEmpty) ...[
-                const SizedBox(height: 6),
-                Material(
-                  color: AppColors.surface,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(10),
-                    side: const BorderSide(color: AppColors.borderSubtle),
-                  ),
-                  clipBehavior: Clip.antiAlias,
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxHeight: 160),
-                    child: ListView.separated(
-                      shrinkWrap: true,
-                      itemCount: _suggestions.length,
-                      separatorBuilder: (_, __) =>
-                          const Divider(height: 1, color: AppColors.borderSubtle),
-                      itemBuilder: (context, index) {
-                        final s = _suggestions[index];
-                        return ListTile(
-                          dense: true,
-                          leading: const Icon(
-                            Icons.place_outlined,
-                            color: AppColors.primary,
-                            size: 20,
-                          ),
-                          title: Text(
-                            s.displayName,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: AppTypography.secondary.copyWith(
-                              color: AppColors.textPrimary,
+              Container(
+                color: AppColors.surface,
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: _searchCtrl,
+                            textInputAction: TextInputAction.search,
+                            onChanged: _onSearchChanged,
+                            onSubmitted: (_) => _searchPlaces(),
+                            decoration: InputDecoration(
+                              hintText: 'Tìm tên đường, xã/phường, tỉnh...',
+                              prefixIcon: const Icon(Icons.search),
+                              suffixIcon: _searchCtrl.text.isNotEmpty
+                                  ? IconButton(
+                                      tooltip: 'Xóa',
+                                      icon: const Icon(Icons.clear, size: 18),
+                                      onPressed: () {
+                                        _searchCtrl.clear();
+                                        setState(() {
+                                          _suggestions = const [];
+                                          _error = null;
+                                        });
+                                      },
+                                    )
+                                  : null,
+                              isDense: true,
                             ),
                           ),
-                          onTap: () {
-                            _searchCtrl.text = s.displayName;
-                            _choose(
-                              s.latitude,
-                              s.longitude,
-                              label: s.displayName,
-                            );
-                          },
-                        );
-                      },
+                        ),
+                        const SizedBox(width: 8),
+                        FilledButton(
+                          onPressed: _searching ? null : () => _searchPlaces(),
+                          style: FilledButton.styleFrom(
+                            backgroundColor: AppColors.primary,
+                            foregroundColor: Colors.white,
+                            minimumSize: const Size(64, 48),
+                          ),
+                          child: _searching
+                              ? const SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Colors.white,
+                                  ),
+                                )
+                              : const Text('Tìm'),
+                        ),
+                      ],
                     ),
-                  ),
+                    if (_error != null) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        _error!,
+                        style: const TextStyle(color: AppColors.danger, fontSize: 13),
+                      ),
+                    ],
+                  ],
                 ),
-              ],
-              const SizedBox(height: 10),
-              VietnamMapWidget(
-                height: 260,
-                centerLat: _pointLat ?? 16.0,
-                centerLon: _pointLon ?? 107.5,
-                zoom: hasPin ? 14.5 : 5.2,
-                markers: [
-                  if (hasPin)
-                    MapMarkerPoint(
-                      id: 'picked-pin',
-                      latitude: _pointLat!,
-                      longitude: _pointLon!,
-                      label: _pickedLabel ?? 'Vị trí đã chọn',
-                      colorHex: '#DC2626',
-                      radius: 10,
-                    ),
-                ],
-                onTap: (lat, lon) => _choose(lat, lon),
               ),
-              const SizedBox(height: 8),
-              if (hasPin)
-                Text(
-                  _pickedLabel != null
-                      ? 'Đã chọn: $_pickedLabel'
-                      : 'Đã ghim vị trí trên bản đồ.',
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: AppTypography.secondaryMedium.copyWith(
-                    color: AppColors.primary,
-                    fontSize: 13,
-                  ),
+              Expanded(
+                child: Stack(
+                  children: [
+                    LayoutBuilder(
+                      builder: (context, constraints) => VietnamMapWidget(
+                        height: constraints.maxHeight,
+                        centerLat: _pointLat ?? 16.0,
+                        centerLon: _pointLon ?? 107.5,
+                        zoom: _customZoom ?? (hasPin ? 14.5 : 5.2),
+                        markers: [
+                          if (hasPin)
+                            MapMarkerPoint(
+                              id: 'picked-pin',
+                              latitude: _pointLat!,
+                              longitude: _pointLon!,
+                              label: _pickedLabel ?? 'Vị trí đã chọn',
+                              colorHex: '#DC2626',
+                              radius: 10,
+                            ),
+                        ],
+                        onTap: (lat, lon) => _choose(lat, lon),
+                      ),
+                    ),
+                    if (_suggestions.isNotEmpty)
+                      Positioned(
+                        top: 8,
+                        left: 12,
+                        right: 12,
+                        child: Material(
+                          elevation: 4,
+                          color: AppColors.surface,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                            side: const BorderSide(color: AppColors.borderSubtle),
+                          ),
+                          clipBehavior: Clip.antiAlias,
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxHeight: 240),
+                            child: ListView.separated(
+                              shrinkWrap: true,
+                              itemCount: _suggestions.length,
+                              separatorBuilder: (_, __) => const Divider(
+                                height: 1,
+                                color: AppColors.borderSubtle,
+                              ),
+                              itemBuilder: (context, index) {
+                                final s = _suggestions[index];
+                                return ListTile(
+                                  dense: true,
+                                  leading: const Icon(
+                                    Icons.place_outlined,
+                                    color: AppColors.primary,
+                                    size: 20,
+                                  ),
+                                  title: Text(
+                                    s.displayName,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: AppTypography.secondary.copyWith(
+                                      color: AppColors.textPrimary,
+                                    ),
+                                  ),
+                                  onTap: () {
+                                    _searchCtrl.text = s.displayName;
+                                    _choose(
+                                      s.latitude,
+                                      s.longitude,
+                                      label: s.displayName,
+                                      zoom: 14.5,
+                                    );
+                                  },
+                                );
+                              },
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
-              if (_error != null) ...[
-                const SizedBox(height: 6),
-                Text(
-                  _error!,
-                  style: const TextStyle(color: AppColors.danger, fontSize: 13),
+              ),
+              Container(
+                color: AppColors.surface,
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      hasPin
+                          ? (_pickedLabel != null
+                              ? _pickedLabel!
+                              : 'Đã ghim vị trí: ${_pointLat!.toStringAsFixed(5)}, ${_pointLon!.toStringAsFixed(5)}')
+                          : 'Chạm trực tiếp lên bản đồ hoặc tìm địa điểm ở trên',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppTypography.secondaryMedium.copyWith(
+                        color: hasPin ? AppColors.primaryDark : AppColors.textSecondary,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    FilledButton(
+                      onPressed: hasPin ? _confirm : null,
+                      style: FilledButton.styleFrom(
+                        backgroundColor: AppColors.primary,
+                        foregroundColor: Colors.white,
+                        minimumSize: const Size.fromHeight(48),
+                      ),
+                      child: const Text('Xác nhận vị trí này'),
+                    ),
+                  ],
                 ),
-              ],
+              ),
             ],
           ),
         ),
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Quay lại'),
-        ),
-        ElevatedButton(
-          onPressed: hasPin ? _confirm : null,
-          child: const Text('Xác nhận vị trí'),
-        ),
-      ],
     );
   }
 }

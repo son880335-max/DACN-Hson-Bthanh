@@ -177,19 +177,21 @@ test('SOS vital_interest bypasses consent, is prioritized first, blocks 2nd open
   assert.equal(normalOk.statusCode, 201, normalOk.body);
   const normalReqId = normalOk.json().requestId as string;
 
-  // 3. SOS vital_interest from unconsented citizen with empty description -> 201
+  // 3. SOS vital_interest from unconsented citizen -> 201 AND immediately valid for Rescue waiting queue
   const sosOk = await send('POST', '/requests', unconsentedCitizen.token, {
     operationId: randomUUID(),
     data: baseRequestData({
       isEmergency: true,
       legalBasis: 'vital_interest',
       description: '',
+      address: 'Vị trí GPS (37.41721, -122.09526)',
       urgency: 'Trung bình', // must be forced to Khẩn cấp
     }),
   });
   assert.equal(sosOk.statusCode, 201, sosOk.body);
   assert.equal(sosOk.json().isEmergency, true);
   assert.equal(sosOk.json().legalBasis, 'vital_interest');
+  assert.equal(sosOk.json().verification, 'valid');
   const sosReqId = sosOk.json().requestId as string;
 
   const sosDetail = await send('GET', `/requests/${sosReqId}`, unconsentedCitizen.token);
@@ -205,8 +207,8 @@ test('SOS vital_interest bypasses consent, is prioritized first, blocks 2nd open
   assert.equal(secondSos.statusCode, 409);
   assert.equal(secondSos.json().code, 'OPEN_REQUEST_EXISTS');
 
-  // 5. Verify SOS is prioritized BEFORE normal request in dispatch & admin dashboard priorityQueue
-  await db.pool.query("UPDATE relief_requests SET verification = 'valid' WHERE id = ANY($1::uuid[])", [[normalReqId, sosReqId]]);
+  // 5. Verify SOS is IMMEDIATELY visible BEFORE normal request in dispatch & admin dashboard (no manual verify needed!)
+  await db.pool.query("UPDATE relief_requests SET verification = 'valid' WHERE id = $1", [normalReqId]);
 
   const waiting = await send('GET', '/dispatch?mode=waiting', rescue.token);
   assert.equal(waiting.statusCode, 200, waiting.body);
@@ -218,6 +220,10 @@ test('SOS vital_interest bypasses consent, is prioritized first, blocks 2nd open
   assert.equal(dash.statusCode, 200);
   assert.equal(dash.json().priorityQueue[0].id, sosReqId);
   assert.equal(dash.json().priorityQueue[0].isEmergency, true);
+  assert.ok(dash.json().totals.approvedTeams >= 1, 'Must count approved rescue accounts even without rescue_teams row');
+  assert.ok(dash.json().totals.emergencyOpen >= 1);
+  assert.ok(!dash.json().byArea.some((a: any) => String(a.area).includes('-122.09526)')));
+  assert.ok(dash.json().byArea.some((a: any) => a.area === 'Theo tọa độ GPS'));
 
   // 6. Export report with emergencyOnly=1 (JSON & CSV)
   const exportJson = await send('GET', '/admin/reports/export?format=json&emergencyOnly=1', admin.token);
@@ -423,10 +429,19 @@ test('Rescue team constraints & security: suspend/lock auto-releases tasks, last
 
   assert.equal((await send('POST', `/admin/teams/${teamId}/review`, admin.token, { decision: 'approved', reason: '' })).statusCode, 201);
 
-  // 2. Approved team cannot delete its last document -> 422 LAST_DOCUMENT_REQUIRED
+  // 2. Approved team cannot upload/delete verification documents & cannot change identity/communes, only 4 operational fields
   const delLastDoc = await send('DELETE', `/teams/me/documents/${docId}`, teamToken);
-  assert.equal(delLastDoc.statusCode, 422, delLastDoc.body);
-  assert.equal(delLastDoc.json().code, 'LAST_DOCUMENT_REQUIRED');
+  assert.equal(delLastDoc.statusCode, 403, delLastDoc.body);
+  assert.equal(delLastDoc.json().code, 'TEAM_APPROVED_DOCUMENTS_LOCKED');
+
+  const upDocAfterApprove = await app.inject({
+    method: 'POST',
+    url: '/api/v1/teams/me/documents',
+    payload: pdfPayload,
+    headers: { authorization: 'Bearer ' + teamToken, 'content-type': 'multipart/form-data; boundary=' + pdfBoundary },
+  });
+  assert.equal(upDocAfterApprove.statusCode, 403, upDocAfterApprove.body);
+  assert.equal(upDocAfterApprove.json().code, 'TEAM_APPROVED_DOCUMENTS_LOCKED');
 
   // 3. Approved team claims task -> suspend team auto-releases task to waiting
   const reqId = (await send('POST', '/requests', cit.token, { operationId: randomUUID(), data: baseRequestData() })).json().requestId as string;
@@ -449,13 +464,13 @@ test('Rescue team constraints & security: suspend/lock auto-releases tasks, last
   const reqAfterLock = (await send('GET', `/requests/${reqId}`, admin.token)).json();
   assert.equal(reqAfterLock.stage, 'waiting');
 
-  // Unlock team, verify locked session was revoked and identity change moves approved team back to pending & team_approved=false
+  // Unlock team, verify locked session was revoked, identity change blocked (403), and 4 operational fields editable while staying approved
   await send('POST', `/admin/accounts/${teamId}/unlock`, admin.token, { reason: 'Mở lại' });
   assert.equal((await send('GET', '/auth/me', teamToken)).statusCode, 401);
   const relogin = await send('POST', '/auth/login', undefined, { phone: teamPhone, password: 'TeamPassword123!' });
   assert.equal(relogin.statusCode, 201, relogin.body);
   const teamToken2 = relogin.json().token as string;
-  const updateIdentity = await send('PUT', '/teams/me', teamToken2, {
+  const blockedIdentity = await send('PUT', '/teams/me', teamToken2, {
     teamName: 'Đội An Toàn 01 Đã Đổi Tên',
     leaderName: 'Trần Văn Minh',
     leaderIdNumber: '001092004882',
@@ -464,9 +479,19 @@ test('Rescue team constraints & security: suspend/lock auto-releases tasks, last
     communes: ['Xã Nam Phương Tiến'],
     memberCount: 5,
   });
-  assert.equal(updateIdentity.statusCode, 200, updateIdentity.body);
-  assert.equal(updateIdentity.json().status, 'pending');
-  assert.equal((await send('GET', '/dispatch?mode=waiting', teamToken2)).statusCode, 403);
+  assert.equal(blockedIdentity.statusCode, 403, blockedIdentity.body);
+  assert.equal(blockedIdentity.json().code, 'TEAM_PROFILE_LOCKED');
+
+  const updateOps = await send('PUT', '/teams/me', teamToken2, {
+    memberCount: 9,
+    vehicles: '03 ca nô cao tốc',
+    supplies: '30 áo phao',
+    capabilities: 'Cứu hộ đêm, sơ cấp cứu',
+  });
+  assert.equal(updateOps.statusCode, 200, updateOps.body);
+  assert.equal(updateOps.json().status, 'approved');
+  assert.equal(updateOps.json().memberCount, 9);
+  assert.equal(updateOps.json().vehicles, '03 ca nô cao tốc');
 
   // 4. createHazard with severity='danger' creates flood_alert notice (request_id=NULL) for active verified citizen
   const hazRes = await send('POST', '/map/hazards', admin.token, {

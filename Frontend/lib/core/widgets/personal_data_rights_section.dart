@@ -12,6 +12,25 @@ import '../theme/app_typography.dart';
 import 'auth_guard.dart';
 import 'sync_status.dart';
 
+Future<void> showDeleteAccountFlow(BuildContext context) async {
+  final deleted = await showDialog<bool>(
+    context: context,
+    builder: (_) => const _DeleteAccountDialog(),
+  );
+  if (deleted == true && context.mounted) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Đã xóa tài khoản.'),
+        backgroundColor: AppColors.primary,
+      ),
+    );
+    Navigator.of(context).pushAndRemoveUntil(
+      MaterialPageRoute(builder: (_) => const CitizenShellScreen()),
+      (_) => false,
+    );
+  }
+}
+
 class PersonalDataRightsSection extends StatefulWidget {
   const PersonalDataRightsSection({super.key});
 
@@ -330,15 +349,14 @@ class _DeleteAccountDialogState extends State<_DeleteAccountDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      title: const Text('Xóa tài khoản & ẩn danh dữ liệu'),
+      title: const Text('Xóa tài khoản'),
       scrollable: true,
       content: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const Text(
-            'Hành động này không thể hoàn tác. Tài khoản sẽ bị khóa xóa vĩnh viễn, mọi phiên đăng nhập bị thu hồi và thông tin định danh trên các yêu cầu cũ được ẩn danh hóa.\n'
-            '(Không thể xóa khi bạn đang có yêu cầu cứu trợ đang mở).',
+            'Tài khoản sẽ bị đóng vĩnh viễn và thông tin cá nhân trên các yêu cầu cũ sẽ được ẩn đi. Không thể xóa nếu bạn vẫn còn yêu cầu cứu trợ đang mở.',
           ),
           const SizedBox(height: 12),
           TextField(

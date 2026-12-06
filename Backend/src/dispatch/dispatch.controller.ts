@@ -114,7 +114,7 @@ export function dispatchController(db: Database, auth: AuthService, operations: 
          ))
          AND CASE $1::text
           WHEN 'mine' THEN r.owner_id=$2
-          WHEN 'waiting' THEN r.stage='waiting' AND r.verification='valid' AND r.primary_request_id IS NULL AND a.rescuer_id IS NULL
+          WHEN 'waiting' THEN r.stage='waiting' AND (r.verification='valid' OR (r.is_emergency AND r.verification<>'invalid')) AND r.primary_request_id IS NULL AND a.rescuer_id IS NULL
           WHEN 'assigned' THEN r.primary_request_id IS NULL AND a.rescuer_id=$2
           WHEN 'history' THEN r.primary_request_id IS NULL AND r.stage='completed' AND EXISTS (
             SELECT 1 FROM assignments ha WHERE ha.request_id=r.id AND ha.rescuer_id=$2 AND ha.ended_at IS NOT NULL
@@ -232,7 +232,7 @@ export function dispatchController(db: Database, auth: AuthService, operations: 
         if(cmd.action==='claim' && assignment) throw new ApiError(409,'TASK_TAKEN','Nhiệm vụ vừa được đội khác tiếp nhận.');
         if(row.revision!==payload.revision) throw new ApiError(409,'STALE_TASK','Nhiệm vụ đã thay đổi. Hãy tải lại.');
         if(row.primary_request_id || !['waiting','accepted'].includes(row.stage) ||
-            (row.verification!=='valid' && cmd.action!=='return')) {
+            (row.verification!=='valid' && !(row.is_emergency && row.verification!=='invalid') && cmd.action!=='return')) {
           throw new ApiError(409,'TASK_UNAVAILABLE','Yêu cầu hiện không đủ điều kiện điều phối.');
         }
         let stage=row.stage, progress=assignment?.progress??'accepted', teamName:string|null=null;

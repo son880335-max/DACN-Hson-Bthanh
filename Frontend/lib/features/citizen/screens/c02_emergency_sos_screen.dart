@@ -1,8 +1,6 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../../../core/data/relief_repository.dart';
 import '../../../core/data/request_draft.dart';
@@ -35,8 +33,8 @@ class C02EmergencySosScreen extends StatefulWidget {
 
 class _C02EmergencySosScreenState extends State<C02EmergencySosScreen> {
   static const List<String> _sosNeedOrder = [
-    'Sơ tán',
     'Cứu hộ',
+    'Sơ tán',
     'Thuốc men',
     'Nước uống',
     'Thực phẩm',
@@ -44,7 +42,7 @@ class _C02EmergencySosScreenState extends State<C02EmergencySosScreen> {
 
   static const List<String> _situationPresets = [
     'Nước dâng nhanh, mắc kẹt',
-    'Có người già / trẻ em bị cô lập',
+    'Có người già / trẻ nhỏ',
     'Cần cấp cứu y tế',
     'Nhà sập / sạt lở',
   ];
@@ -61,7 +59,7 @@ class _C02EmergencySosScreenState extends State<C02EmergencySosScreen> {
   String _locationSource = 'gps';
   String? _locationConfirmedAt;
   String? _pickedAddress;
-  String _gpsMessage = 'Đang tự động lấy vị trí GPS...';
+  String _gpsMessage = 'Đang xác định vị trí của bạn...';
   bool _locating = false;
   bool _capturingPhoto = false;
   bool _submitting = false;
@@ -77,7 +75,7 @@ class _C02EmergencySosScreenState extends State<C02EmergencySosScreen> {
       _locationSource = widget.initialLocationSource ?? 'gps';
       _locationConfirmedAt = DateTime.now().toUtc().toIso8601String();
       _gpsMessage =
-          'Đã xác định vị trí (${_locationSource == 'gps' ? 'GPS' : 'Đã ghim'}): ${_latitude!.toStringAsFixed(5)}, ${_longitude!.toStringAsFixed(5)}';
+          '${_locationSource == 'gps' ? 'Vị trí GPS' : 'Đã ghim'}: ${_latitude!.toStringAsFixed(5)}, ${_longitude!.toStringAsFixed(5)}';
     } else {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _locateGps(silentError: true);
@@ -123,45 +121,15 @@ class _C02EmergencySosScreenState extends State<C02EmergencySosScreen> {
     return levels.isNotEmpty ? levels.first : 'Khẩn cấp';
   }
 
-  Future<void> _callEmergencyNumber(String number) async {
-    final uri = Uri.parse('tel:$number');
-    try {
-      final launched = await launchUrl(uri);
-      if (!launched) {
-        await Clipboard.setData(ClipboardData(text: number));
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(
-                'Thiết bị không gọi trực tiếp được. Đã sao chép số khẩn cấp $number.',
-              ),
-              backgroundColor: AppColors.danger,
-            ),
-          );
-        }
-      }
-    } catch (_) {
-      await Clipboard.setData(ClipboardData(text: number));
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Đã sao chép số khẩn cấp $number.'),
-            backgroundColor: AppColors.danger,
-          ),
-        );
-      }
-    }
-  }
-
   Future<void> _locateGps({bool silentError = false}) async {
     if (_locating) return;
     setState(() {
       _locating = true;
-      _gpsMessage = 'Đang lấy tọa độ GPS hiện tại...';
+      _gpsMessage = 'Đang lấy tọa độ GPS...';
     });
     try {
       if (!await Geolocator.isLocationServiceEnabled()) {
-        throw 'Định vị đang tắt. Hãy bật GPS hoặc bấm "Ghim trên bản đồ".';
+        throw 'Định vị đang tắt. Hãy bật GPS hoặc chọn trên bản đồ.';
       }
       var permission = await Geolocator.checkPermission();
       if (permission == LocationPermission.denied) {
@@ -169,7 +137,7 @@ class _C02EmergencySosScreenState extends State<C02EmergencySosScreen> {
       }
       if (permission == LocationPermission.denied ||
           permission == LocationPermission.deniedForever) {
-        throw 'Chưa cấp quyền vị trí. Hãy bấm "Ghim trên bản đồ".';
+        throw 'Chưa có quyền vị trí. Hãy chọn vị trí trên bản đồ.';
       }
       final pos = await Geolocator.getCurrentPosition(
         locationSettings: const LocationSettings(
@@ -190,8 +158,7 @@ class _C02EmergencySosScreenState extends State<C02EmergencySosScreen> {
       if (!mounted) return;
       setState(() {
         if (_latitude == null || _longitude == null) {
-          _gpsMessage =
-              'Chưa lấy được GPS tự động. Hãy bấm "Ghim trên bản đồ" hoặc "Lấy lại GPS".';
+          _gpsMessage = 'Chưa có GPS. Hãy chọn vị trí trên bản đồ hoặc thử lại.';
         }
       });
       if (!silentError) {
@@ -218,9 +185,11 @@ class _C02EmergencySosScreenState extends State<C02EmergencySosScreen> {
       _locationConfirmedAt = DateTime.now().toUtc().toIso8601String();
       if (picked.label != null && picked.label!.trim().isNotEmpty) {
         _pickedAddress = picked.label!.trim();
+        _gpsMessage = picked.label!.trim();
+      } else {
+        _gpsMessage =
+            'Đã ghim trên bản đồ: ${picked.latitude.toStringAsFixed(5)}, ${picked.longitude.toStringAsFixed(5)}';
       }
-      _gpsMessage =
-          'Đã ghim vị trí: ${picked.latitude.toStringAsFixed(5)}, ${picked.longitude.toStringAsFixed(5)}';
     });
   }
 
@@ -240,7 +209,7 @@ class _C02EmergencySosScreenState extends State<C02EmergencySosScreen> {
       if (_noteController.text.trim().isNotEmpty) _noteController.text.trim(),
     ];
     if (parts.isEmpty) {
-      return 'Báo cáo khẩn cấp SOS cần cứu hộ ngay.';
+      return 'Cần cứu hộ khẩn cấp.';
     }
     return parts.join('. ');
   }
@@ -249,7 +218,7 @@ class _C02EmergencySosScreenState extends State<C02EmergencySosScreen> {
     if (_capturingPhoto) return;
     if (!await ensureCitizenSignedIn(
       context,
-      reason: 'Đăng nhập để đính kèm ảnh hiện trường vào báo cáo SOS.',
+      reason: 'Đăng nhập để đính kèm ảnh hiện trường.',
     )) {
       return;
     }
@@ -267,10 +236,7 @@ class _C02EmergencySosScreenState extends State<C02EmergencySosScreen> {
       final bytes = await file.readAsBytes();
       if (!mounted) return;
       if (bytes.length > 8 * 1024 * 1024) {
-        showFailure(
-          context,
-          'Ảnh quá lớn. Bạn vẫn có thể gửi SOS ngay mà không cần ảnh.',
-        );
+        showFailure(context, 'Ảnh quá lớn. Bạn vẫn có thể gửi ngay không cần ảnh.');
         return;
       }
       final saved = await reliefRepository.savePhoto(
@@ -286,10 +252,7 @@ class _C02EmergencySosScreenState extends State<C02EmergencySosScreen> {
       setState(() => _scenePhoto = saved);
     } catch (_) {
       if (mounted) {
-        showFailure(
-          context,
-          'Không chụp được ảnh lúc này. Bạn có thể gửi báo cáo SOS ngay mà không cần ảnh.',
-        );
+        showFailure(context, 'Chưa chụp được ảnh. Bạn vẫn có thể gửi báo cáo ngay.');
       }
     } finally {
       if (mounted) setState(() => _capturingPhoto = false);
@@ -309,21 +272,18 @@ class _C02EmergencySosScreenState extends State<C02EmergencySosScreen> {
     if (_submitting) return;
     if (!await ensureCitizenSignedIn(
       context,
-      reason: 'Đăng nhập để gửi Báo cáo khẩn cấp (SOS) kèm số điện thoại liên lạc.',
+      reason: 'Đăng nhập để gửi báo cáo khẩn cấp kèm số điện thoại liên hệ.',
     )) {
       return;
     }
     if (!mounted) return;
 
     if (_latitude == null || _longitude == null) {
-      showFailure(
-        context,
-        'Chưa có vị trí cần cứu nạn. Hãy bấm "Ghim trên bản đồ" hoặc "Lấy lại GPS".',
-      );
+      showFailure(context, 'Hãy chọn vị trí trên bản đồ hoặc lấy GPS trước khi gửi.');
       return;
     }
     if (_selectedNeeds.isEmpty) {
-      showFailure(context, 'Chọn ít nhất 1 nhu cầu khẩn cấp.');
+      showFailure(context, 'Chọn ít nhất 1 hỗ trợ cần thiết.');
       return;
     }
 
@@ -368,7 +328,7 @@ class _C02EmergencySosScreenState extends State<C02EmergencySosScreen> {
       if (result['pending'] == true) {
         showFailure(
           context,
-          'Báo cáo SOS đã lưu trên máy và sẽ tự gửi ngay khi có sóng. Nếu nguy cấp, hãy gọi ngay 112 / 114!',
+          'Đã lưu báo cáo trên máy và sẽ tự gửi ngay khi có sóng.',
         );
         return;
       }
@@ -382,7 +342,7 @@ class _C02EmergencySosScreenState extends State<C02EmergencySosScreen> {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  'Đã gửi SOS khẩn cấp',
+                  'Đã gửi báo cáo khẩn cấp',
                   style: AppTypography.cardTitle,
                 ),
               ),
@@ -390,8 +350,8 @@ class _C02EmergencySosScreenState extends State<C02EmergencySosScreen> {
           ),
           content: Text(
             'Mã yêu cầu: ${result['requestId']}\n'
-            'Hệ thống đã xếp ưu tiên khẩn cấp lên đầu hàng đợi cứu hộ.\n'
-            'Ghi nhận lúc: ${formatTimestamp(result['serverSavedAt']?.toString(), seconds: true)}',
+            'Hệ thống đã chuyển ngay tới các đội cứu hộ quanh khu vực.\n'
+            'Thời gian: ${formatTimestamp(result['serverSavedAt']?.toString(), seconds: true)}',
           ),
           actions: [
             FilledButton(
@@ -443,76 +403,7 @@ class _C02EmergencySosScreenState extends State<C02EmergencySosScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  // 1. Direct Emergency Hotline Call Banner (112 / 114)
-                  Container(
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFFEF2F2),
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(
-                        color: const Color(0xFFDC2626),
-                        width: 1.5,
-                      ),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Row(
-                          children: [
-                            const Icon(
-                              Icons.phone_in_talk,
-                              color: Color(0xFFDC2626),
-                              size: 24,
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                'Gọi khẩn cấp trực tiếp (không cần mạng)',
-                                style: AppTypography.cardTitle.copyWith(
-                                  color: const Color(0xFF991B1B),
-                                  fontSize: 16,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 10),
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          children: [
-                            FilledButton.icon(
-                              style: FilledButton.styleFrom(
-                                backgroundColor: const Color(0xFFDC2626),
-                                foregroundColor: Colors.white,
-                                minimumSize: const Size(140, 48),
-                              ),
-                              onPressed: () => _callEmergencyNumber('112'),
-                              icon: const Icon(Icons.call, size: 18),
-                              label: const Text('Gọi 112 (Cứu nạn)'),
-                            ),
-                            OutlinedButton.icon(
-                              style: OutlinedButton.styleFrom(
-                                foregroundColor: const Color(0xFFDC2626),
-                                side: const BorderSide(
-                                  color: Color(0xFFDC2626),
-                                  width: 1.5,
-                                ),
-                                minimumSize: const Size(140, 48),
-                              ),
-                              onPressed: () => _callEmergencyNumber('114'),
-                              icon: const Icon(Icons.call, size: 18),
-                              label: const Text('Gọi 114 (Cứu hộ)'),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-
-                  const SizedBox(height: 14),
-
-                  // 2. Auto GPS & Quick Map Pin Card
+                  // 1. Vị trí cứu nạn
                   Container(
                     padding: const EdgeInsets.all(14),
                     decoration: BoxDecoration(
@@ -537,53 +428,46 @@ class _C02EmergencySosScreenState extends State<C02EmergencySosScreen> {
                               color: hasLocation
                                   ? AppColors.success
                                   : AppColors.warning,
-                              size: 22,
+                              size: 20,
                             ),
                             const SizedBox(width: 8),
                             Expanded(
-                              child: Text(
-                                '1. Vị trí cứu nạn',
-                                style: AppTypography.cardTitle,
-                              ),
+                              child: Text('Vị trí hiện tại', style: AppTypography.cardTitle),
                             ),
                             if (_locating)
                               const SizedBox(
-                                width: 18,
-                                height: 18,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ),
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(strokeWidth: 2),
                               ),
                           ],
                         ),
                         const SizedBox(height: 6),
                         Text(
                           _gpsMessage,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
                           style: AppTypography.secondaryMedium.copyWith(
-                            color: hasLocation
-                                ? AppColors.primaryDark
-                                : AppColors.warning,
+                            color: hasLocation ? AppColors.primaryDark : AppColors.warning,
                           ),
                         ),
                         const SizedBox(height: 10),
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
+                        Row(
                           children: [
-                            OutlinedButton.icon(
-                              onPressed: _locating
-                                  ? null
-                                  : () => _locateGps(silentError: false),
-                              icon: const Icon(Icons.my_location, size: 18),
-                              label: const Text('Lấy lại GPS'),
-                            ),
-                            OutlinedButton.icon(
-                              onPressed: _pinOnMap,
-                              icon: const Icon(
-                                Icons.pin_drop_outlined,
-                                size: 18,
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                onPressed: _locating ? null : () => _locateGps(silentError: false),
+                                icon: const Icon(Icons.my_location, size: 18),
+                                label: const Text('Lấy GPS'),
                               ),
-                              label: const Text('Ghim trên bản đồ'),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                onPressed: _pinOnMap,
+                                icon: const Icon(Icons.pin_drop_outlined, size: 18),
+                                label: const Text('Bản đồ'),
+                              ),
                             ),
                           ],
                         ),
@@ -592,9 +476,8 @@ class _C02EmergencySosScreenState extends State<C02EmergencySosScreen> {
                           controller: _landmarkController,
                           maxLength: 300,
                           decoration: const InputDecoration(
-                            labelText:
-                                'Mốc nhận diện ngắn gọn (tùy chọn khi đã có GPS)',
-                            hintText: 'VD: Mái tôn xanh, tầng 2, gần cầu...',
+                            labelText: 'Điểm dễ nhận biết',
+                            hintText: 'VD: Nhà mái tôn xanh, gần cầu...',
                             counterText: '',
                             isDense: true,
                           ),
@@ -603,9 +486,9 @@ class _C02EmergencySosScreenState extends State<C02EmergencySosScreen> {
                     ),
                   ),
 
-                  const SizedBox(height: 14),
+                  const SizedBox(height: 12),
 
-                  // 3. People Count & 1-Tap Needs
+                  // 2. Số người, tình huống & hỗ trợ cần thiết
                   Container(
                     padding: const EdgeInsets.all(14),
                     decoration: BoxDecoration(
@@ -616,54 +499,35 @@ class _C02EmergencySosScreenState extends State<C02EmergencySosScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        Wrap(
-                          alignment: WrapAlignment.spaceBetween,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          spacing: 8,
-                          runSpacing: 8,
+                        Row(
                           children: [
-                            Text(
-                              '2. Số người cần cứu nạn',
-                              style: AppTypography.cardTitle,
+                            Expanded(
+                              child: Text('Số người cần cứu', style: AppTypography.cardTitle),
                             ),
-                            Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                IconButton.filledTonal(
-                                  tooltip: 'Giảm số người',
-                                  onPressed: _people > 1
-                                      ? () => setState(() => _people--)
-                                      : null,
-                                  icon: const Icon(Icons.remove),
+                            IconButton.filledTonal(
+                              tooltip: 'Giảm số người',
+                              onPressed: _people > 1 ? () => setState(() => _people--) : null,
+                              icon: const Icon(Icons.remove),
+                            ),
+                            Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 10),
+                              child: Text(
+                                '$_people',
+                                style: AppTypography.cardTitle.copyWith(
+                                  color: const Color(0xFFDC2626),
+                                  fontSize: 18,
                                 ),
-                                Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 12,
-                                  ),
-                                  child: Text(
-                                    '$_people người',
-                                    style: AppTypography.cardTitle.copyWith(
-                                      color: const Color(0xFFDC2626),
-                                      fontSize: 18,
-                                    ),
-                                  ),
-                                ),
-                                IconButton.filledTonal(
-                                  tooltip: 'Tăng số người',
-                                  onPressed: _people < 5000
-                                      ? () => setState(() => _people++)
-                                      : null,
-                                  icon: const Icon(Icons.add),
-                                ),
-                              ],
+                              ),
+                            ),
+                            IconButton.filledTonal(
+                              tooltip: 'Tăng số người',
+                              onPressed: _people < 5000 ? () => setState(() => _people++) : null,
+                              icon: const Icon(Icons.add),
                             ),
                           ],
                         ),
-                        const Divider(height: 20, color: AppColors.borderSubtle),
-                        Text(
-                          'Nhu cầu khẩn cấp (chạm để bật/tắt):',
-                          style: AppTypography.bodyMedium,
-                        ),
+                        const Divider(height: 18, color: AppColors.borderSubtle),
+                        Text('Cần hỗ trợ', style: AppTypography.bodyMedium),
                         const SizedBox(height: 8),
                         Wrap(
                           spacing: 8,
@@ -687,27 +551,8 @@ class _C02EmergencySosScreenState extends State<C02EmergencySosScreen> {
                               ),
                           ],
                         ),
-                      ],
-                    ),
-                  ),
-
-                  const SizedBox(height: 14),
-
-                  // 4. 1-Tap Emergency Situation Presets + Optional Scene Photo
-                  Container(
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: AppColors.surface,
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: AppColors.borderSubtle),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Text(
-                          '3. Tình huống hiện tại (1 chạm, không bắt buộc gõ)',
-                          style: AppTypography.cardTitle,
-                        ),
+                        const Divider(height: 18, color: AppColors.borderSubtle),
+                        Text('Tình trạng hiện tại', style: AppTypography.bodyMedium),
                         const SizedBox(height: 8),
                         Wrap(
                           spacing: 8,
@@ -727,8 +572,8 @@ class _C02EmergencySosScreenState extends State<C02EmergencySosScreen> {
                           controller: _noteController,
                           maxLength: 500,
                           decoration: const InputDecoration(
-                            labelText: 'Ghi chú nhanh thêm (tùy chọn)',
-                            hintText: 'VD: Nước đã ngập tới ngực, pin yếu...',
+                            labelText: 'Ghi chú thêm',
+                            hintText: 'VD: Nước dâng tới ngực, pin sắp hết...',
                             counterText: '',
                             isDense: true,
                           ),
@@ -738,17 +583,10 @@ class _C02EmergencySosScreenState extends State<C02EmergencySosScreen> {
                           children: [
                             Expanded(
                               child: OutlinedButton.icon(
-                                onPressed: _capturingPhoto
-                                    ? null
-                                    : _captureQuickPhoto,
-                                icon: const Icon(
-                                  Icons.camera_alt_outlined,
-                                  size: 18,
-                                ),
+                                onPressed: _capturingPhoto ? null : _captureQuickPhoto,
+                                icon: const Icon(Icons.camera_alt_outlined, size: 18),
                                 label: Text(
-                                  _scenePhoto == null
-                                      ? 'Ảnh hiện trường (tùy chọn)'
-                                      : 'Chụp lại ảnh hiện trường',
+                                  _scenePhoto == null ? 'Chụp ảnh hiện trường' : 'Chụp lại ảnh',
                                 ),
                               ),
                             ),
@@ -759,18 +597,13 @@ class _C02EmergencySosScreenState extends State<C02EmergencySosScreen> {
                                 height: 44,
                                 child: ClipRRect(
                                   borderRadius: BorderRadius.circular(8),
-                                  child: LocalEvidencePreview(
-                                    photo: _scenePhoto!,
-                                  ),
+                                  child: LocalEvidencePreview(photo: _scenePhoto!),
                                 ),
                               ),
                               IconButton(
                                 tooltip: 'Bỏ ảnh',
                                 onPressed: _removeScenePhoto,
-                                icon: const Icon(
-                                  Icons.close,
-                                  color: AppColors.danger,
-                                ),
+                                icon: const Icon(Icons.close, color: AppColors.danger),
                               ),
                             ],
                           ],
@@ -780,50 +613,17 @@ class _C02EmergencySosScreenState extends State<C02EmergencySosScreen> {
                   ),
 
                   const SizedBox(height: 14),
-
-                  // 5. Transparent Legal Basis Notice (Luật BVDLCN 2025 & Điều 17 NĐ 13/2023/NĐ-CP)
-                  Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: AppColors.primaryContainer,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: AppColors.borderSubtle),
-                    ),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Icon(
-                          Icons.verified_user_outlined,
-                          color: AppColors.primaryDark,
-                          size: 20,
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            'Theo Luật Bảo vệ dữ liệu cá nhân 2025 (Luật 91/2025/QH15) và Điều 17 Nghị định 13/2023/NĐ-CP, trường hợp khẩn cấp đe dọa tính mạng được ưu tiên xử lý cứu nạn ngay (căn cứ bảo vệ tính mạng) không cần thủ tục xác nhận rườm rà.',
-                            style: AppTypography.secondary.copyWith(
-                              color: AppColors.primaryDark,
-                              fontSize: 12,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-
-                  const SizedBox(height: 16),
                   const SyncStatus(),
 
-                  // 6. Prominent Red SOS Submit Button
                   AppButton(
                     text: 'GỬI BÁO CÁO KHẨN CẤP (SOS)',
                     icon: Icons.sos,
                     type: AppButtonType.dangerSolid,
-                    minHeight: 60,
+                    minHeight: 58,
                     isLoading: _submitting,
                     onPressed: _submitSos,
                   ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 12),
                 ],
               ),
             ),

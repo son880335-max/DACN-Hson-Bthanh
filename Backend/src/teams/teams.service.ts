@@ -44,6 +44,12 @@ const registerTeamSchema = teamProfileSchema.extend({
 }).strict();
 
 const updateTeamSchema = teamProfileSchema.strict();
+const updateApprovedTeamSchema = z.object({
+  memberCount: z.coerce.number().int().min(1, 'Số thành viên phải từ 1 trở lên.').max(500),
+  vehicles: z.string().trim().max(500).default(''),
+  supplies: z.string().trim().max(500).default(''),
+  capabilities: z.string().trim().max(500).default(''),
+}).strict();
 
 export class TeamsService {
   constructor(
@@ -199,35 +205,94 @@ export class TeamsService {
 
   async updateMyTeam(actor: Actor, input: unknown) {
     requireRole(actor, 'rescue');
-    const data = updateTeamSchema.parse(input);
-    const contactPhone = normalizePhone(data.contactPhone);
     const updated = await this.db.transaction(async sql => {
       const current = (await sql.query('SELECT * FROM rescue_teams WHERE account_id=$1 FOR UPDATE', [actor.id])).rows[0];
+      if (current?.status === 'suspended') {
+        throw new ApiError(403, 'TEAM_SUSPENDED', 'Đội đang bị tạm đình chỉ. Không thể tự chỉnh sửa hồ sơ.');
+      }
+      const isApproved = current ? current.status === 'approved' : actor.teamApproved;
+      if (isApproved) {
+        const partial = updateApprovedTeamSchema.safeParse(input);
+        let resources: z.infer<typeof updateApprovedTeamSchema>;
+        if (partial.success) {
+          resources = partial.data;
+        } else {
+          const full = teamProfileSchema.extend({
+            communes: z.array(z.string().trim().min(1).max(80)).max(50).default([]),
+          }).strict().parse(input);
+          const contactPhone = normalizePhone(full.contactPhone);
+          if (current) {
+            const currentCommunes = Array.isArray(current.communes) ? current.communes : [];
+            const lockedChanged =
+              full.teamName !== current.team_name ||
+              full.leaderName !== current.leader_name ||
+              full.leaderIdNumber !== current.leader_id_number ||
+              contactPhone !== current.contact_phone ||
+              full.province !== current.province ||
+              JSON.stringify(full.communes) !== JSON.stringify(currentCommunes);
+            if (lockedChanged) {
+              throw new ApiError(
+                403,
+                'TEAM_PROFILE_LOCKED',
+                'Hồ sơ đội đã được phê duyệt chỉ được cập nhật số thành viên, phương tiện, vật tư và năng lực chuyên môn.',
+              );
+            }
+          }
+          resources = {
+            memberCount: full.memberCount,
+            vehicles: full.vehicles,
+            supplies: full.supplies,
+            capabilities: full.capabilities,
+          };
+        }
+
+        if (!current) {
+          const inserted = await sql.query(
+            `INSERT INTO rescue_teams(account_id,team_name,leader_name,leader_id_number,contact_phone,province,communes,member_count,vehicles,supplies,capabilities,status)
+             VALUES($1,$2,$3,'',$4,$5,$6,$7,$8,$9,$10,'approved') RETURNING *`,
+            [
+              actor.id,
+              actor.displayName || 'Đội cứu hộ',
+              actor.displayName || 'Đội trưởng',
+              actor.phone,
+              vietnamProvinces[0],
+              [],
+              resources.memberCount,
+              resources.vehicles,
+              resources.supplies,
+              resources.capabilities,
+            ],
+          );
+          await sql.query(`INSERT INTO admin_audit(actor_id,target_account_id,action,reason) VALUES($1,$1,'team.updated','')`, [actor.id]);
+          return inserted.rows[0];
+        }
+
+        const res = await sql.query(
+          `UPDATE rescue_teams SET member_count=$2, vehicles=$3, supplies=$4, capabilities=$5, updated_at=clock_timestamp()
+           WHERE account_id=$1 RETURNING *`,
+          [actor.id, resources.memberCount, resources.vehicles, resources.supplies, resources.capabilities],
+        );
+        await sql.query(`INSERT INTO admin_audit(actor_id,target_account_id,action,reason) VALUES($1,$1,'team.updated','')`, [actor.id]);
+        return res.rows[0];
+      }
+
+      const data = updateTeamSchema.parse(input);
+      const contactPhone = normalizePhone(data.contactPhone);
       if (!current) {
         const inserted = await sql.query(
           `INSERT INTO rescue_teams(account_id,team_name,leader_name,leader_id_number,contact_phone,province,communes,member_count,vehicles,supplies,capabilities,status)
-           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'pending') RETURNING *`,
           [
             actor.id, data.teamName, data.leaderName, data.leaderIdNumber, contactPhone,
             data.province, data.communes, data.memberCount, data.vehicles, data.supplies, data.capabilities,
-            actor.teamApproved ? 'approved' : 'pending',
           ]
         );
         await sql.query('UPDATE accounts SET display_name=$1 WHERE id=$2', [data.teamName, actor.id]);
         await sql.query(`INSERT INTO admin_audit(actor_id,target_account_id,action,reason) VALUES($1,$1,'team.updated','')`, [actor.id]);
         return inserted.rows[0];
       }
-      if (current.status === 'suspended') {
-        throw new ApiError(403, 'TEAM_SUSPENDED', 'Đội đang bị tạm đình chỉ. Không thể tự chỉnh sửa hồ sơ.');
-      }
-      const identityChanged =
-        current.status === 'approved' &&
-        (data.teamName !== current.team_name ||
-          data.leaderName !== current.leader_name ||
-          data.leaderIdNumber !== current.leader_id_number ||
-          contactPhone !== current.contact_phone);
-      const nextStatus = identityChanged ? 'pending' : current.status === 'rejected' ? 'pending' : current.status;
-      const nextReason = identityChanged || current.status === 'rejected' ? '' : current.review_reason;
+      const nextStatus = current.status === 'rejected' ? 'pending' : current.status;
+      const nextReason = current.status === 'rejected' ? '' : current.review_reason;
       const res = await sql.query(
         `UPDATE rescue_teams SET team_name=$2, leader_name=$3, leader_id_number=$4, contact_phone=$5,
          province=$6, communes=$7, member_count=$8, vehicles=$9, supplies=$10, capabilities=$11,
@@ -239,16 +304,8 @@ export class TeamsService {
           nextStatus, nextReason,
         ]
       );
-      if (identityChanged) {
-        await sql.query('UPDATE accounts SET display_name=$1, team_approved=false WHERE id=$2', [data.teamName, actor.id]);
-        await sql.query(
-          `INSERT INTO admin_audit(actor_id,target_account_id,action,reason) VALUES($1,$1,'team.identity_changed_recheck',$2)`,
-          [actor.id, 'Đội đã duyệt thay đổi thông tin định danh trọng yếu, cần duyệt lại']
-        );
-      } else {
-        await sql.query('UPDATE accounts SET display_name=$1 WHERE id=$2', [data.teamName, actor.id]);
-        await sql.query(`INSERT INTO admin_audit(actor_id,target_account_id,action,reason) VALUES($1,$1,'team.updated','')`, [actor.id]);
-      }
+      await sql.query('UPDATE accounts SET display_name=$1 WHERE id=$2', [data.teamName, actor.id]);
+      await sql.query(`INSERT INTO admin_audit(actor_id,target_account_id,action,reason) VALUES($1,$1,'team.updated','')`, [actor.id]);
       return res.rows[0];
     });
     const docs = (await this.db.pool.query('SELECT * FROM team_documents WHERE team_id=$1 ORDER BY created_at ASC', [actor.id])).rows;
@@ -269,6 +326,9 @@ export class TeamsService {
     }
     if (team.status === 'suspended') {
       throw new ApiError(403, 'TEAM_SUSPENDED', 'Đội đang bị tạm đình chỉ.');
+    }
+    if (team.status === 'approved') {
+      throw new ApiError(403, 'TEAM_APPROVED_DOCUMENTS_LOCKED', 'Hồ sơ đội đã được phê duyệt, không thể tải thêm giấy tờ xác minh.');
     }
     const countRow = (await this.db.pool.query('SELECT count(*)::int n FROM team_documents WHERE team_id=$1', [actor.id])).rows[0];
     if (countRow.n >= MAX_TEAM_DOCUMENTS) {
@@ -312,14 +372,11 @@ export class TeamsService {
         throw new ApiError(403, 'TEAM_SUSPENDED', 'Đội đang bị tạm đình chỉ.');
       }
       if (team?.status === 'approved') {
-        const countRow = (await sql.query('SELECT count(*)::int AS n FROM team_documents WHERE team_id=$1', [actor.id])).rows[0];
-        if (Number(countRow?.n ?? 0) <= 1) {
-          throw new ApiError(
-            422,
-            'LAST_DOCUMENT_REQUIRED',
-            'Đội đã được phê duyệt cần duy trì ít nhất một tài liệu minh chứng.',
-          );
-        }
+        throw new ApiError(
+          403,
+          'TEAM_APPROVED_DOCUMENTS_LOCKED',
+          'Hồ sơ đội đã được phê duyệt, không thể xóa tài liệu xác minh.',
+        );
       }
       const deleted = await sql.query(
         'DELETE FROM team_documents WHERE id=$1 AND team_id=$2 RETURNING storage_key',

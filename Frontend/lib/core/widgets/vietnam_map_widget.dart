@@ -121,6 +121,8 @@ class _VietnamMapWidgetState extends State<VietnamMapWidget> {
   MapLibreMapController? _controller;
   bool _styleReady = false;
   String? _styleString;
+  LatLng? _pendingCenter;
+  double? _pendingZoom;
   final Set<String> _addedSources = {};
 
   @override
@@ -265,16 +267,25 @@ class _VietnamMapWidgetState extends State<VietnamMapWidget> {
       _loadStyle();
       return;
     }
-    if (_styleReady && _controller != null) {
-      if ((oldWidget.centerLat - widget.centerLat).abs() > 0.0001 ||
-          (oldWidget.centerLon - widget.centerLon).abs() > 0.0001) {
+    final moved = (oldWidget.centerLat - widget.centerLat).abs() > 0.0001 ||
+        (oldWidget.centerLon - widget.centerLon).abs() > 0.0001 ||
+        (oldWidget.zoom - widget.zoom).abs() > 0.05;
+    if (moved) {
+      if (_styleReady && _controller != null) {
+        _pendingCenter = null;
+        _pendingZoom = null;
         _controller!.moveCamera(
           CameraUpdate.newLatLngZoom(
             LatLng(widget.centerLat, widget.centerLon),
             widget.zoom,
           ),
         );
+      } else {
+        _pendingCenter = LatLng(widget.centerLat, widget.centerLon);
+        _pendingZoom = widget.zoom;
       }
+    }
+    if (_styleReady && _controller != null) {
       _syncOverlays(_controller!);
     }
   }
@@ -284,6 +295,16 @@ class _VietnamMapWidgetState extends State<VietnamMapWidget> {
     if (ctrl == null) return;
     _styleReady = true;
     _addedSources.clear();
+    if (_pendingCenter != null) {
+      await ctrl.moveCamera(
+        CameraUpdate.newLatLngZoom(
+          _pendingCenter!,
+          _pendingZoom ?? widget.zoom,
+        ),
+      );
+      _pendingCenter = null;
+      _pendingZoom = null;
+    }
 
     try {
       final raw = await rootBundle.loadString(

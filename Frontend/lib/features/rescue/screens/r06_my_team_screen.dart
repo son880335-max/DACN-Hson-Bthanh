@@ -92,14 +92,16 @@ class _R06MyTeamScreenState extends State<R06MyTeamScreen> {
   }
 
   Future<void> _saveProfile() async {
+    final approved = _status == 'approved';
     final communes = _communesCtrl.text
         .split(RegExp(r'[,;\n]+'))
         .map((e) => e.trim())
         .where((e) => e.isNotEmpty)
         .toList();
-    if (_teamNameCtrl.text.trim().length < 2 ||
-        _leaderNameCtrl.text.trim().length < 2 ||
-        communes.isEmpty) {
+    if (!approved &&
+        (_teamNameCtrl.text.trim().length < 2 ||
+            _leaderNameCtrl.text.trim().length < 2 ||
+            communes.isEmpty)) {
       showFailure(
         context,
         'Vui lòng nhập đầy đủ tên đội, người phụ trách và ít nhất một xã/phường.',
@@ -108,18 +110,26 @@ class _R06MyTeamScreenState extends State<R06MyTeamScreen> {
     }
     setState(() => _saving = true);
     try {
-      final res = await reliefRepository.updateMyTeam({
-        'teamName': _teamNameCtrl.text.trim(),
-        'leaderName': _leaderNameCtrl.text.trim(),
-        'leaderIdNumber': _leaderIdCtrl.text.trim(),
-        'contactPhone': _contactPhoneCtrl.text.trim(),
-        'province': _province,
-        'communes': communes,
-        'memberCount': _memberCount,
-        'vehicles': _vehiclesCtrl.text.trim(),
-        'supplies': _suppliesCtrl.text.trim(),
-        'capabilities': _capabilitiesCtrl.text.trim(),
-      });
+      final payload = approved
+          ? <String, dynamic>{
+              'memberCount': _memberCount,
+              'vehicles': _vehiclesCtrl.text.trim(),
+              'supplies': _suppliesCtrl.text.trim(),
+              'capabilities': _capabilitiesCtrl.text.trim(),
+            }
+          : <String, dynamic>{
+              'teamName': _teamNameCtrl.text.trim(),
+              'leaderName': _leaderNameCtrl.text.trim(),
+              'leaderIdNumber': _leaderIdCtrl.text.trim(),
+              'contactPhone': _contactPhoneCtrl.text.trim(),
+              'province': _province,
+              'communes': communes,
+              'memberCount': _memberCount,
+              'vehicles': _vehiclesCtrl.text.trim(),
+              'supplies': _suppliesCtrl.text.trim(),
+              'capabilities': _capabilitiesCtrl.text.trim(),
+            };
+      final res = await reliefRepository.updateMyTeam(payload);
       if (!mounted) return;
       setState(() {
         _status = (res['status'] ?? _status).toString();
@@ -268,6 +278,8 @@ class _R06MyTeamScreenState extends State<R06MyTeamScreen> {
   @override
   Widget build(BuildContext context) {
     final suspended = _status == 'suspended';
+    final approved = _status == 'approved';
+    final canEditOperations = !suspended;
     return Scaffold(
       backgroundColor: AppColors.canvas,
       appBar: AppHeader(
@@ -316,131 +328,205 @@ class _R06MyTeamScreenState extends State<R06MyTeamScreen> {
               ),
               const SizedBox(height: 16),
 
-              Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: AppColors.surface,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: AppColors.borderSubtle),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('Thông tin & Năng lực đội', style: AppTypography.cardTitle),
-                    const SizedBox(height: 12),
-                    _field('Tên đội', _teamNameCtrl, enabled: !suspended),
-                    const SizedBox(height: 10),
-                    _field('Người phụ trách', _leaderNameCtrl, enabled: !suspended),
-                    const SizedBox(height: 10),
-                    _field('Số điện thoại liên hệ', _contactPhoneCtrl, enabled: !suspended),
-                    const SizedBox(height: 10),
-                    Text('Tỉnh / Thành phố', style: AppTypography.secondaryMedium),
-                    const SizedBox(height: 6),
-                    DropdownButtonFormField<String>(
-                      initialValue: _province,
-                      isExpanded: true,
-                      items: vietnamProvinces
-                          .map(
-                            (p) => DropdownMenuItem(
-                              value: p,
-                              child: Text(p, overflow: TextOverflow.ellipsis),
-                            ),
-                          )
-                          .toList(),
-                      onChanged: suspended
-                          ? null
-                          : (v) {
-                              if (v != null) setState(() => _province = v);
-                            },
-                    ),
-                    const SizedBox(height: 10),
-                    _field('Xã / Phường hoạt động', _communesCtrl, enabled: !suspended),
-                    const SizedBox(height: 10),
-                    Row(
-                      children: [
-                        Text('Số thành viên: $_memberCount', style: AppTypography.bodyMedium),
-                        const Spacer(),
-                        IconButton(
-                          onPressed: !suspended && _memberCount > 1
-                              ? () => setState(() => _memberCount--)
-                              : null,
-                          icon: const Icon(Icons.remove_circle_outline),
-                        ),
-                        IconButton(
-                          onPressed: !suspended && _memberCount < 500
-                              ? () => setState(() => _memberCount++)
-                              : null,
-                          icon: const Icon(Icons.add_circle_outline),
-                        ),
-                      ],
-                    ),
-                    _field('Phương tiện', _vehiclesCtrl, enabled: !suspended),
-                    const SizedBox(height: 10),
-                    _field('Vật tư & Trang thiết bị', _suppliesCtrl, enabled: !suspended),
-                    const SizedBox(height: 10),
-                    _field('Năng lực chuyên môn', _capabilitiesCtrl, enabled: !suspended),
-                    const SizedBox(height: 16),
-                    AppButton(
-                      text: _status == 'rejected'
-                          ? 'Cập nhật và gửi duyệt lại'
-                          : 'Lưu thông tin đội',
-                      isLoading: _saving,
-                      onPressed: suspended ? null : _saveProfile,
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 16),
-
-              Material(
-                color: AppColors.surface,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16),
-                  side: const BorderSide(color: AppColors.borderSubtle),
-                ),
-                child: Padding(
+              if (approved) ...[
+                Container(
                   padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: AppColors.surface,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: AppColors.borderSubtle),
+                  ),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        'Tài liệu xác minh (${_documents.length}/20 tệp, ≤ 50 MB/tệp)',
-                        style: AppTypography.cardTitle,
-                      ),
+                      Text('Thông tin đội', style: AppTypography.cardTitle),
+                      const SizedBox(height: 12),
+                      _infoRow('Tên đội', _teamNameCtrl.text),
+                      const Divider(height: 16, color: AppColors.borderSubtle),
+                      _infoRow('Người phụ trách', _leaderNameCtrl.text),
+                      const Divider(height: 16, color: AppColors.borderSubtle),
+                      _infoRow('Số điện thoại liên hệ', _contactPhoneCtrl.text),
+                      const Divider(height: 16, color: AppColors.borderSubtle),
+                      _infoRow('Tỉnh / Thành phố', _province),
+                      if (_communesCtrl.text.trim().isNotEmpty) ...[
+                        const Divider(height: 16, color: AppColors.borderSubtle),
+                        _infoRow('Khu vực hoạt động', _communesCtrl.text.trim()),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: AppColors.surface,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: AppColors.borderSubtle),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Cập nhật lực lượng & phương tiện', style: AppTypography.cardTitle),
                       const SizedBox(height: 10),
-                      if (_documents.isEmpty)
-                        Text('Chưa có tệp minh chứng nào.', style: AppTypography.secondary),
-                      for (final doc in _documents)
-                        ListTile(
-                          contentPadding: EdgeInsets.zero,
-                          leading: Icon(
-                            doc['mimeType'] == 'application/pdf'
-                                ? Icons.picture_as_pdf
-                                : Icons.image_outlined,
-                            color: AppColors.primary,
+                      Row(
+                        children: [
+                          Text('Số thành viên: $_memberCount', style: AppTypography.bodyMedium),
+                          const Spacer(),
+                          IconButton(
+                            onPressed: canEditOperations && _memberCount > 1
+                                ? () => setState(() => _memberCount--)
+                                : null,
+                            icon: const Icon(Icons.remove_circle_outline),
                           ),
-                          title: Text(doc['title'] ?? ''),
-                          subtitle: Text(
-                            '${doc['originalName']} • ${((doc['byteLength'] ?? 0) / 1024).ceil()} KB',
+                          IconButton(
+                            onPressed: canEditOperations && _memberCount < 500
+                                ? () => setState(() => _memberCount++)
+                                : null,
+                            icon: const Icon(Icons.add_circle_outline),
                           ),
-                          onTap: () => _previewDocument(doc),
-                          trailing: suspended
-                              ? null
-                              : IconButton(
-                                  icon: const Icon(Icons.delete_outline, color: AppColors.danger),
-                                  onPressed: () => _deleteDocument(doc['id']),
-                                ),
-                        ),
-                      const SizedBox(height: 8),
-                      OutlinedButton.icon(
-                        onPressed: suspended || _uploadingDoc ? null : _pickAndUploadDocument,
-                        icon: const Icon(Icons.upload_file),
-                        label: Text(_uploadingDoc ? 'Đang tải...' : 'Tải ảnh/giấy tờ xác minh'),
+                        ],
+                      ),
+                      _field('Phương tiện', _vehiclesCtrl, enabled: canEditOperations),
+                      const SizedBox(height: 10),
+                      _field('Vật tư & Trang thiết bị', _suppliesCtrl, enabled: canEditOperations),
+                      const SizedBox(height: 10),
+                      _field('Năng lực chuyên môn', _capabilitiesCtrl, enabled: canEditOperations),
+                      const SizedBox(height: 16),
+                      AppButton(
+                        text: 'Lưu thay đổi',
+                        isLoading: _saving,
+                        onPressed: canEditOperations ? _saveProfile : null,
                       ),
                     ],
                   ),
                 ),
-              ),
+              ] else ...[
+                Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: AppColors.surface,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: AppColors.borderSubtle),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Thông tin & Năng lực đội', style: AppTypography.cardTitle),
+                      const SizedBox(height: 12),
+                      _field('Tên đội', _teamNameCtrl, enabled: !suspended),
+                      const SizedBox(height: 10),
+                      _field('Người phụ trách', _leaderNameCtrl, enabled: !suspended),
+                      const SizedBox(height: 10),
+                      _field('Số điện thoại liên hệ', _contactPhoneCtrl, enabled: !suspended),
+                      const SizedBox(height: 10),
+                      Text('Tỉnh / Thành phố', style: AppTypography.secondaryMedium),
+                      const SizedBox(height: 6),
+                      DropdownButtonFormField<String>(
+                        initialValue: _province,
+                        isExpanded: true,
+                        items: vietnamProvinces
+                            .map(
+                              (p) => DropdownMenuItem(
+                                value: p,
+                                child: Text(p, overflow: TextOverflow.ellipsis),
+                              ),
+                            )
+                            .toList(),
+                        onChanged: suspended
+                            ? null
+                            : (v) {
+                                if (v != null) setState(() => _province = v);
+                              },
+                      ),
+                      const SizedBox(height: 10),
+                      _field('Xã / Phường hoạt động', _communesCtrl, enabled: !suspended),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Text('Số thành viên: $_memberCount', style: AppTypography.bodyMedium),
+                          const Spacer(),
+                          IconButton(
+                            onPressed: !suspended && _memberCount > 1
+                                ? () => setState(() => _memberCount--)
+                                : null,
+                            icon: const Icon(Icons.remove_circle_outline),
+                          ),
+                          IconButton(
+                            onPressed: !suspended && _memberCount < 500
+                                ? () => setState(() => _memberCount++)
+                                : null,
+                            icon: const Icon(Icons.add_circle_outline),
+                          ),
+                        ],
+                      ),
+                      _field('Phương tiện', _vehiclesCtrl, enabled: !suspended),
+                      const SizedBox(height: 10),
+                      _field('Vật tư & Trang thiết bị', _suppliesCtrl, enabled: !suspended),
+                      const SizedBox(height: 10),
+                      _field('Năng lực chuyên môn', _capabilitiesCtrl, enabled: !suspended),
+                      const SizedBox(height: 16),
+                      AppButton(
+                        text: _status == 'rejected'
+                            ? 'Cập nhật và gửi duyệt lại'
+                            : 'Lưu thông tin đội',
+                        isLoading: _saving,
+                        onPressed: suspended ? null : _saveProfile,
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 16),
+
+                Material(
+                  color: AppColors.surface,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(16),
+                    side: const BorderSide(color: AppColors.borderSubtle),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Tài liệu xác minh (${_documents.length}/20 tệp, ≤ 50 MB/tệp)',
+                          style: AppTypography.cardTitle,
+                        ),
+                        const SizedBox(height: 10),
+                        if (_documents.isEmpty)
+                          Text('Chưa có tệp minh chứng nào.', style: AppTypography.secondary),
+                        for (final doc in _documents)
+                          ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            leading: Icon(
+                              doc['mimeType'] == 'application/pdf'
+                                  ? Icons.picture_as_pdf
+                                  : Icons.image_outlined,
+                              color: AppColors.primary,
+                            ),
+                            title: Text(doc['title'] ?? ''),
+                            subtitle: Text(
+                              '${doc['originalName']} • ${((doc['byteLength'] ?? 0) / 1024).ceil()} KB',
+                            ),
+                            onTap: () => _previewDocument(doc),
+                            trailing: suspended
+                                ? null
+                                : IconButton(
+                                    icon: const Icon(Icons.delete_outline, color: AppColors.danger),
+                                    onPressed: () => _deleteDocument(doc['id']),
+                                  ),
+                          ),
+                        const SizedBox(height: 8),
+                        OutlinedButton.icon(
+                          onPressed: suspended || _uploadingDoc ? null : _pickAndUploadDocument,
+                          icon: const Icon(Icons.upload_file),
+                          label: Text(_uploadingDoc ? 'Đang tải...' : 'Tải ảnh/giấy tờ xác minh'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
               const SizedBox(height: 20),
 
               AppButton(
@@ -473,6 +559,17 @@ class _R06MyTeamScreenState extends State<R06MyTeamScreen> {
           ),
         ),
       ),
+    );
+  }
+
+  Widget _infoRow(String label, String value) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(label, style: AppTypography.secondary),
+        const SizedBox(height: 2),
+        Text(value.trim().isEmpty ? '—' : value.trim(), style: AppTypography.bodyMedium),
+      ],
     );
   }
 

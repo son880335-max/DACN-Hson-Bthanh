@@ -15,7 +15,6 @@ import '../../auth/screens/a01_role_selection_screen.dart';
 import '../../auth/screens/a02_citizen_login_screen.dart';
 import '../../auth/screens/a03_citizen_register_screen.dart';
 import '../../auth/screens/a06_change_password_screen.dart';
-import 'c15_sms_request_screen.dart';
 import 'c21_data_privacy_screen.dart';
 
 class C20ProfileScreen extends StatefulWidget {
@@ -157,28 +156,6 @@ class _C20ProfileScreenState extends State<C20ProfileScreen> {
     }
   }
 
-  Future<void> _showSmsPinDialog() async {
-    if (!await ensureCitizenSignedIn(
-      context,
-      reason: 'Đăng nhập để thiết lập mã PIN xác thực SMS cứu trợ.',
-    )) {
-      return;
-    }
-    if (!mounted) return;
-    final saved = await showDialog<bool>(
-      context: context,
-      builder: (_) => const _SmsPinDialog(),
-    );
-    if (saved == true && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Đã lưu mã PIN SMS cứu trợ.'),
-          backgroundColor: AppColors.primary,
-        ),
-      );
-    }
-  }
-
   void _logout() {
     showDialog(
       context: context,
@@ -261,12 +238,12 @@ class _C20ProfileScreenState extends State<C20ProfileScreen> {
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 Text(
-                                  'Chế độ Khách (Người dân)',
+                                  'Chưa đăng nhập',
                                   style: AppTypography.cardTitle,
                                 ),
                                 const SizedBox(height: 4),
                                 Text(
-                                  'Đăng nhập để gửi yêu cầu cứu trợ, theo dõi tiến độ và quản lý dữ liệu cá nhân.',
+                                  'Đăng nhập để gửi yêu cầu cứu trợ và theo dõi tiến độ.',
                                   style: AppTypography.secondary,
                                 ),
                               ],
@@ -338,7 +315,7 @@ class _C20ProfileScreenState extends State<C20ProfileScreen> {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        'Đội cứu hộ và Quản trị viên bắt buộc đăng nhập bằng tài khoản được duyệt/cấp (không có chế độ khách).',
+                        'Đội cứu hộ và Quản trị viên sử dụng tài khoản được cấp hoặc đã đăng ký.',
                         style: AppTypography.secondary.copyWith(fontSize: 12),
                       ),
                       const SizedBox(height: 10),
@@ -511,53 +488,9 @@ class _C20ProfileScreenState extends State<C20ProfileScreen> {
                           ? null
                           : (val) => _updatePref(floodAlerts: val),
                     ),
-                    const Divider(height: 1, color: AppColors.borderSubtle),
-                    ListTile(
-                      leading: const Icon(
-                        Icons.sms_outlined,
-                        color: AppColors.primary,
-                      ),
-                      title: Text(
-                        'Gửi yêu cầu cứu trợ qua SMS',
-                        style: AppTypography.bodyMedium,
-                      ),
-                      subtitle: Text(
-                        'Soạn tin nhắn theo cú pháp chuẩn khi mất Internet',
-                        style: AppTypography.secondary,
-                      ),
-                      trailing: const Icon(Icons.chevron_right),
-                      onTap: () {
-                        Navigator.of(context).push(
-                          MaterialPageRoute(
-                            builder: (_) => const C15SmsRequestScreen(),
-                          ),
-                        );
-                      },
-                    ),
-                    const Divider(height: 1, color: AppColors.borderSubtle),
-                    ListTile(
-                      leading: const Icon(
-                        Icons.pin_outlined,
-                        color: AppColors.primary,
-                      ),
-                      title: Text(
-                        'Thiết lập mã PIN SMS cứu trợ',
-                        style: AppTypography.bodyMedium,
-                      ),
-                      subtitle: Text(
-                        'Dùng xác thực khi gửi yêu cầu qua SMS không có mạng',
-                        style: AppTypography.secondary,
-                      ),
-                      trailing: const Icon(Icons.chevron_right),
-                      onTap: _showSmsPinDialog,
-                    ),
                   ],
                 ),
               ),
-              const SizedBox(height: 24),
-
-              // Quyền chủ thể dữ liệu theo Luật BVDLCN 2025
-              const PersonalDataRightsSection(),
               const SizedBox(height: 24),
 
               // Settings Group 2: Account actions
@@ -590,7 +523,7 @@ class _C20ProfileScreenState extends State<C20ProfileScreen> {
                               '1. Ngắt cầu dao điện và khóa van gas khi nước bắt đầu tràn vào nhà.\n'
                               '2. Chuẩn bị nước sạch, thực phẩm khô, đèn pin, thuốc cơ bản và giấy tờ bọc kín.\n'
                               '3. Di chuyển sớm lên vị trí cao hơn, không lội qua vùng nước chảy xiết.\n'
-                              '4. Khẩn cấp gọi 112 (cứu nạn) hoặc 114 (cứu hộ) và gửi yêu cầu qua app/SMS.',
+                              '4. Gửi báo cáo khẩn cấp (SOS) trên ứng dụng hoặc nhắn tin SMS khi mất mạng để đội cứu hộ tiếp cận sớm.',
                             ),
                             actions: [
                               TextButton(
@@ -678,6 +611,20 @@ class _C20ProfileScreenState extends State<C20ProfileScreen> {
                           ),
                         ),
                         onTap: _logout,
+                      ),
+                      const Divider(height: 1, color: AppColors.borderSubtle),
+                      ListTile(
+                        leading: const Icon(
+                          Icons.delete_outline,
+                          color: AppColors.danger,
+                        ),
+                        title: Text(
+                          'Xóa tài khoản',
+                          style: AppTypography.bodyMedium.copyWith(
+                            color: AppColors.danger,
+                          ),
+                        ),
+                        onTap: () => showDeleteAccountFlow(context),
                       ),
                     ],
                   ],
@@ -774,73 +721,6 @@ class _EditNameDialogState extends State<_EditNameDialog> {
             }
           },
           child: const Text('Lưu'),
-        ),
-      ],
-    );
-  }
-}
-
-class _SmsPinDialog extends StatefulWidget {
-  const _SmsPinDialog();
-
-  @override
-  State<_SmsPinDialog> createState() => _SmsPinDialogState();
-}
-
-class _SmsPinDialogState extends State<_SmsPinDialog> {
-  final _pinCtrl = TextEditingController();
-
-  @override
-  void dispose() {
-    _pinCtrl.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      title: Text('Thiết lập mã PIN SMS', style: AppTypography.cardTitle),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            'Mã PIN gồm 4–6 chữ số để xác thực khi bạn gửi tin nhắn SMS cứu trợ lúc mất Internet.',
-            style: AppTypography.secondary,
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _pinCtrl,
-            keyboardType: TextInputType.number,
-            maxLength: 6,
-            obscureText: true,
-            decoration: const InputDecoration(
-              labelText: 'Mã PIN mới (4–6 số)',
-              counterText: '',
-            ),
-          ),
-        ],
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context, false),
-          child: const Text('Hủy'),
-        ),
-        ElevatedButton(
-          onPressed: () async {
-            final pin = _pinCtrl.text.trim();
-            if (!RegExp(r'^\d{4,6}$').hasMatch(pin)) {
-              showFailure(context, 'Mã PIN phải gồm 4 đến 6 chữ số.');
-              return;
-            }
-            try {
-              await reliefRepository.setSmsPin(pin);
-              if (context.mounted) Navigator.pop(context, true);
-            } on ApiFailure catch (e) {
-              if (context.mounted) showFailure(context, e.message);
-            }
-          },
-          child: const Text('Lưu mã PIN'),
         ),
       ],
     );

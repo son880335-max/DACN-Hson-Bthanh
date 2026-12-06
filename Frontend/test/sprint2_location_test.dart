@@ -67,7 +67,7 @@ void main() {
       expect(picker.latitude, 10.77);
       expect(picker.longitude, 106.7);
       expect(picker.source, 'gps');
-      expect(find.text('Kiểm tra vị trí GPS'), findsOneWidget);
+      expect(find.text('Kiểm tra vị trí'), findsOneWidget);
       expect(draft.values['latitude'], isNull);
       if (choice == 'adjust') {
         placeSearchService = PlaceSearchService(
@@ -90,14 +90,14 @@ void main() {
           matching: find.byType(TextField),
         );
         await tester.enterText(searchField, 'Bến Thành');
-        await tester.tap(find.byTooltip('Tìm địa điểm'));
+        await tester.tap(find.text('Tìm'));
         await tester.pumpAndSettle();
         await tester.tap(find.text('Chợ Bến Thành, TP.HCM'));
         await tester.pumpAndSettle();
       }
-      final confirm = find.text(
-        choice == 'cancel' ? 'Quay lại' : 'Xác nhận vị trí',
-      );
+      final confirm = choice == 'cancel'
+          ? find.byTooltip('Đóng')
+          : find.text('Xác nhận vị trí này');
       await tester.ensureVisible(confirm);
       await tester.tap(confirm);
       await tester.pumpAndSettle();

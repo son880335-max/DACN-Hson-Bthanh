@@ -24,7 +24,7 @@ class _C15SmsRequestScreenState extends State<C15SmsRequestScreen> {
   final _addressController = TextEditingController();
 
   String _gatewayPhone = '';
-  bool _requirePin = true;
+  bool _requirePin = false;
   bool _hasSmsPin = false;
 
   static const _needOptions = <String, String>{
@@ -186,8 +186,11 @@ class _C15SmsRequestScreenState extends State<C15SmsRequestScreen> {
                               ),
                               const SizedBox(height: 4),
                               Text(
-                                'Cú pháp chuẩn (tiếng Việt không dấu):\n'
-                                'CUUTRO <PIN> <KC|CA|TB> <SO_NGUOI> <NHU_CAU> | <DIA_CHI_MOC>',
+                                _requirePin
+                                    ? 'Cú pháp chuẩn (tiếng Việt không dấu):\n'
+                                        'CUUTRO <PIN> <KC|CA|TB> <SO_NGUOI> <NHU_CAU> | <DIA_CHI_MOC>'
+                                    : 'Cú pháp chuẩn (tiếng Việt không dấu):\n'
+                                        'CUUTRO <KC|CA|TB> <SO_NGUOI> <NHU_CAU> | <DIA_CHI_MOC>',
                                 style: AppTypography.secondary,
                               ),
                             ],
@@ -198,7 +201,7 @@ class _C15SmsRequestScreenState extends State<C15SmsRequestScreen> {
                     if (_requirePin && !_hasSmsPin) ...[
                       const SizedBox(height: 8),
                       Text(
-                        'Lưu ý: Tài khoản của bạn chưa cài mã PIN SMS. Hãy vào Cá nhân → Mã PIN SMS khi còn mạng để thiết lập.',
+                        'Lưu ý: Tài khoản của bạn chưa cài mã PIN SMS theo cấu hình hiện tại của hệ thống.',
                         style: AppTypography.secondary.copyWith(
                           color: AppColors.warning,
                           fontWeight: FontWeight.w600,

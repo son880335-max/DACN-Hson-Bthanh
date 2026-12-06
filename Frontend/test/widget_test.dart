@@ -20,6 +20,7 @@ void main() {
     expect(find.text('Cứu trợ lũ lụt'), findsOneWidget);
     expect(find.text('Cứu trợ đồng bào lũ lụt'), findsNothing);
     expect(find.text('Báo cáo khẩn cấp (SOS)'), findsOneWidget);
-    expect(find.text('Gửi yêu cầu hỗ trợ (thường)'), findsOneWidget);
+    expect(find.text('Gửi yêu cầu hỗ trợ'), findsOneWidget);
+    expect(find.text('Mất mạng? Gửi tin nhắn SMS cứu trợ'), findsOneWidget);
   });
 }

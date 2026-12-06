@@ -117,7 +117,12 @@ class _C03RequestWizardStep2LocationScreenState
         ),
       );
       if (location != null && mounted) {
-        _confirm(location.latitude, location.longitude, location.source);
+        _confirm(
+          location.latitude,
+          location.longitude,
+          location.source,
+          label: location.label,
+        );
       }
     } catch (error) {
       if (mounted) {

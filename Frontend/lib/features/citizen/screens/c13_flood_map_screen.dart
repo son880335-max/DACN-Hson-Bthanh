@@ -574,6 +574,13 @@ class _HazardReportDialogState extends State<_HazardReportDialog> {
                   ),
                 ],
               ),
+              if (_searchError != null) ...[
+                const SizedBox(height: 6),
+                Text(
+                  _searchError!,
+                  style: const TextStyle(color: AppColors.danger, fontSize: 12),
+                ),
+              ],
               if (_suggestions.isNotEmpty) ...[
                 const SizedBox(height: 6),
                 Material(
@@ -655,13 +662,6 @@ class _HazardReportDialogState extends State<_HazardReportDialog> {
                       : AppColors.textSecondary,
                 ),
               ),
-              if (_searchError != null) ...[
-                const SizedBox(height: 4),
-                Text(
-                  _searchError!,
-                  style: const TextStyle(color: AppColors.danger, fontSize: 12),
-                ),
-              ],
             ],
           ),
         ),

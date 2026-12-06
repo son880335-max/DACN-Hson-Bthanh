@@ -188,7 +188,7 @@ export class MapService {
        FROM relief_requests r
        LEFT JOIN assignments a ON a.request_id = r.id AND a.ended_at IS NULL
        WHERE r.stage = 'waiting'
-         AND r.verification = 'valid'
+         AND (r.verification = 'valid' OR (r.is_emergency AND r.verification <> 'invalid'))
          AND r.primary_request_id IS NULL
          AND a.rescuer_id IS NULL
        ORDER BY r.created_at DESC

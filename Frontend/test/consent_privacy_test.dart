@@ -5,16 +5,17 @@ import 'package:flood_relief_app/features/citizen/screens/c06_request_wizard_ste
 import 'package:flood_relief_app/features/citizen/screens/c21_data_privacy_screen.dart';
 
 void main() {
-  testWidgets('C21DataPrivacyScreen displays data usage categories and legal basis', (tester) async {
+  testWidgets('C21DataPrivacyScreen displays friendly data usage categories without legal jargon', (tester) async {
     await tester.pumpWidget(const MaterialApp(
       home: C21DataPrivacyScreen(),
     ));
 
     expect(find.text('Thông tin sử dụng dữ liệu'), findsOneWidget);
-    expect(find.text('Chính sách bảo vệ dữ liệu cá nhân'), findsOneWidget);
+    expect(find.text('Bảo vệ thông tin cá nhân'), findsOneWidget);
     expect(find.textContaining('Số điện thoại & Họ tên'), findsOneWidget);
-    expect(find.textContaining('Dữ liệu Vị trí GPS & Địa chỉ'), findsOneWidget);
-    expect(find.textContaining('Nghị định 13/2023/NĐ-CP'), findsWidgets);
+    expect(find.textContaining('Vị trí GPS & Địa chỉ'), findsOneWidget);
+    expect(find.textContaining('Nghị định 13/2023/NĐ-CP'), findsNothing);
+    expect(find.textContaining('Luật số 91/2025/QH15'), findsNothing);
   });
 
   testWidgets('C06 ReviewSubmit locks submit button until consent checkbox is ticked', (tester) async {

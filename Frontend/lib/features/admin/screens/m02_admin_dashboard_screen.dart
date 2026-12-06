@@ -116,8 +116,9 @@ class _M02AdminDashboardScreenState extends State<M02AdminDashboardScreen> {
                         child: _buildKpiCard(
                           title: 'Đang chờ nhận',
                           value: '${totals['waiting'] ?? 0}',
-                          sub:
-                              'Cần xác minh: ${totals['pendingVerification'] ?? 0} • Bổ sung: ${totals['needsInfo'] ?? 0}',
+                          sub: (totals['emergencyOpen'] ?? 0) > 0
+                              ? 'SOS khẩn cấp: ${totals['emergencyOpen']} • Chờ duyệt: ${totals['pendingVerification'] ?? 0}'
+                              : 'Chờ xác minh: ${totals['pendingVerification'] ?? 0} • Bổ sung: ${totals['needsInfo'] ?? 0}',
                           color: AppColors.danger,
                           bgColor: AppColors.dangerContainer,
                           icon: Icons.priority_high,
@@ -129,7 +130,7 @@ class _M02AdminDashboardScreenState extends State<M02AdminDashboardScreen> {
                           title: 'Đang cứu hộ',
                           value: '${totals['active'] ?? 0}',
                           sub:
-                              'Đi: ${totals['travelling'] ?? 0} • Đến nơi: ${totals['arrived'] ?? 0}',
+                              'Đã nhận: ${totals['accepted'] ?? 0} • Đi: ${totals['travelling'] ?? 0} • Đến nơi: ${totals['arrived'] ?? 0}',
                           color: AppColors.primary,
                           bgColor: AppColors.primaryContainer,
                           icon: Icons.directions_boat,

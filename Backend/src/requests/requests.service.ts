@@ -114,10 +114,11 @@ export class RequestsService {
         }
         const effectiveLegalBasis = normalizedData.isEmergency && !hasActiveConsent ? 'vital_interest' : normalizedData.legalBasis;
         const storedData: RequestData = { ...normalizedData, legalBasis: effectiveLegalBasis };
+        const initialVerification = storedData.isEmergency ? 'valid' : 'pending';
         const id = randomUUID();
         const result = await sql.query(
-          `INSERT INTO relief_requests(id,owner_id,data,latitude,longitude,client_action_at,is_emergency,legal_basis)
-           VALUES($1,$2,$3::jsonb,$4,$5,$6,$7,$8) RETURNING *`,
+          `INSERT INTO relief_requests(id,owner_id,data,latitude,longitude,client_action_at,is_emergency,legal_basis,verification)
+           VALUES($1,$2,$3::jsonb,$4,$5,$6,$7,$8,$9) RETURNING *`,
           [
             id,
             actor.id,
@@ -127,6 +128,7 @@ export class RequestsService {
             storedData.clientActionAt,
             storedData.isEmergency,
             effectiveLegalBasis,
+            initialVerification,
           ],
         );
         const row = result.rows[0];
@@ -150,9 +152,10 @@ export class RequestsService {
       const prior = await this.row(sql, id, true);
       this.owner(actor, prior); this.version(prior, revision);
       await this.requireWaiting(sql, prior);
+      const nextVerification = prior.is_emergency ? 'valid' : 'pending';
       const result = await sql.query(`UPDATE relief_requests SET data=$2::jsonb,latitude=$3,longitude=$4,client_action_at=$5,
-        verification='pending',review_reason='',revision=revision+1,updated_at=clock_timestamp() WHERE id=$1 RETURNING *`,
-      [id, JSON.stringify(body.data), body.data.latitude, body.data.longitude, body.data.clientActionAt]);
+        verification=$6,review_reason='',revision=revision+1,updated_at=clock_timestamp() WHERE id=$1 RETURNING *`,
+      [id, JSON.stringify(body.data), body.data.latitude, body.data.longitude, body.data.clientActionAt, nextVerification]);
       const row = result.rows[0];
       await this.linkEvidence(sql, actor, id, body.data);
       const changedFields = Object.keys(body.data).filter(key => JSON.stringify((prior.data as any)[key]) !== JSON.stringify((body.data as any)[key]));

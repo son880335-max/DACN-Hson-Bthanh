@@ -974,6 +974,21 @@ test('US-071..076 SMS fallback: PIN verification, syntax parsing, open-request c
   const citizenPhone = '+84912345678';
   const citizenToken = await account('sms-citizen', citizenPhone);
 
+  // Default SMS setting requires no PIN so citizens can text quickly offline
+  const defaultCfg = await send('GET', '/sms/config', citizenToken);
+  assert.equal(defaultCfg.statusCode, 200);
+  assert.equal(defaultCfg.json().requirePin, false);
+
+  // Enable requirePin temporarily to verify PIN workflow + wrong PIN queueing
+  const pinOn = await send('PUT', '/admin/sms/settings', admin, {
+    maxPerHour: 3,
+    maxPerDay: 10,
+    requirePin: true,
+    gatewayPhone: '0900112233',
+    webhookEnabled: true,
+  });
+  assert.equal(pinOn.statusCode, 200, pinOn.body);
+
   // 1. Set SMS PIN
   assert.equal((await send('PUT', '/auth/sms-pin', citizenToken, { pin: 'abc' })).statusCode, 422);
   const setPin = await send('PUT', '/auth/sms-pin', citizenToken, { pin: '4567' });

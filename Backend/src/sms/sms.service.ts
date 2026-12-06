@@ -26,7 +26,7 @@ export interface SmsSettings {
 const DEFAULT_SMS_SETTINGS: SmsSettings = {
   maxPerHour: 3,
   maxPerDay: 10,
-  requirePin: true,
+  requirePin: false,
   gatewayPhone: '',
   webhookEnabled: true,
 };
@@ -376,10 +376,10 @@ export class SmsService {
          VALUES($1, 'inbound', $2, $3, 'pending_review', $4, $5)`,
         [msgId, phone, body.text, parsed.code, parsed.reason]
       );
-      const reply = await this.logOutbound(
-        phone,
-        'CUUTRO: Sai cu phap. Mau: CUUTRO <PIN> <KC|CA|TB> <SO_NGUOI> <SO TAN, NUOC UONG> | <Dia chi>'
-      );
+      const syntaxGuide = settings.requirePin
+        ? 'CUUTRO: Sai cu phap. Mau: CUUTRO <PIN> <KC|CA|TB> <SO_NGUOI> <SO TAN, NUOC UONG> | <Dia chi>'
+        : 'CUUTRO: Sai cu phap. Mau: CUUTRO <KC|CA|TB> <SO_NGUOI> <SO TAN, NUOC UONG> | <Dia chi>';
+      const reply = await this.logOutbound(phone, syntaxGuide);
       return { id: msgId, status: 'pending_review', errorCode: parsed.code, reason: parsed.reason, reply };
     }
 
