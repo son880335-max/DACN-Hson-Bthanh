@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 
-enum AppButtonType { primary, secondary, outlined, danger }
+enum AppButtonType { primary, secondary, outlined, danger, dangerSolid }
 
 typedef AppButtonVariant = AppButtonType;
 
@@ -27,7 +27,10 @@ class AppButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final double height = (type == AppButtonType.primary) ? 56.0 : (minHeight >= 48 ? minHeight : 48.0);
+    final double height =
+        (type == AppButtonType.primary || type == AppButtonType.dangerSolid)
+        ? (minHeight > 56.0 ? minHeight : 56.0)
+        : (minHeight >= 48 ? minHeight : 48.0);
 
     Color bg;
     Color fg;
@@ -53,6 +56,11 @@ class AppButton extends StatelessWidget {
         bg = AppColors.dangerContainer;
         fg = AppColors.danger;
         border = const BorderSide(color: AppColors.danger, width: 1.5);
+        break;
+      case AppButtonType.dangerSolid:
+        bg = const Color(0xFFDC2626);
+        fg = Colors.white;
+        border = null;
         break;
     }
 

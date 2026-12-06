@@ -47,11 +47,15 @@ class _M19AdminStatisticsScreenState extends State<M19AdminStatisticsScreen> {
     }
   }
 
-  Future<void> _exportReport() async {
+  Future<void> _exportReport({bool emergencyOnly = false}) async {
     final format = await showDialog<String>(
       context: context,
       builder: (ctx) => SimpleDialog(
-        title: const Text('Chọn định dạng xuất báo cáo'),
+        title: Text(
+          emergencyOnly
+              ? 'Chọn định dạng xuất báo cáo Khẩn cấp (SOS)'
+              : 'Chọn định dạng xuất báo cáo',
+        ),
         children: [
           SimpleDialogOption(
             onPressed: () => Navigator.pop(ctx, 'csv'),
@@ -77,6 +81,7 @@ class _M19AdminStatisticsScreenState extends State<M19AdminStatisticsScreen> {
       content = await reliefRepository.exportAdminReport(
         format: format,
         days: _days,
+        emergencyOnly: emergencyOnly,
       );
     } catch (e) {
       if (mounted) {
@@ -90,7 +95,11 @@ class _M19AdminStatisticsScreenState extends State<M19AdminStatisticsScreen> {
     await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
-          title: Text('Báo cáo ${format.toUpperCase()}'),
+          title: Text(
+            emergencyOnly
+                ? 'Báo cáo SOS Khẩn cấp (${format.toUpperCase()})'
+                : 'Báo cáo ${format.toUpperCase()}',
+          ),
           content: SizedBox(
             width: 420,
             child: SingleChildScrollView(
@@ -351,7 +360,15 @@ class _M19AdminStatisticsScreenState extends State<M19AdminStatisticsScreen> {
                   text: 'Xuất báo cáo',
                   icon: Icons.file_download_outlined,
                   isLoading: _exporting,
-                  onPressed: _exportReport,
+                  onPressed: () => _exportReport(emergencyOnly: false),
+                ),
+                const SizedBox(height: 10),
+                AppButton(
+                  text: 'Xuất riêng báo cáo Khẩn cấp (SOS)',
+                  icon: Icons.sos,
+                  variant: AppButtonVariant.danger,
+                  isLoading: _exporting,
+                  onPressed: () => _exportReport(emergencyOnly: true),
                 ),
                 const SizedBox(height: 12),
                 AppButton(

@@ -208,8 +208,9 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
   Future<Map<String, dynamic>> register(
     String phone,
     String displayName,
-    String password,
-  ) async {
+    String password, {
+    String consentVersion = '2026.1',
+  }) async {
     final result = await api.json(
       'POST',
       '/auth/register',
@@ -217,8 +218,53 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
         'phone': phone.trim(),
         'displayName': displayName.trim(),
         'password': password,
+        if (consentVersion.trim().isNotEmpty)
+          'consentVersion': consentVersion.trim(),
       },
     );
+    return Map<String, dynamic>.from(result);
+  }
+
+  Future<Map<String, dynamic>> recordConsent({
+    String version = '2026.1',
+  }) async {
+    final result = await api.json(
+      'POST',
+      '/auth/consent',
+      body: {'version': version},
+    );
+    if (account != null) {
+      account!['consentVersion'] = version;
+      account!['consentWithdrawnAt'] = null;
+      notifyListeners();
+    }
+    return Map<String, dynamic>.from(result);
+  }
+
+  Future<Map<String, dynamic>> withdrawConsent() async {
+    final result = await api.json('DELETE', '/auth/consent');
+    if (account != null) {
+      account!['consentVersion'] = null;
+      account!['consentWithdrawnAt'] = result['withdrawnAt'];
+      notifyListeners();
+    }
+    return Map<String, dynamic>.from(result);
+  }
+
+  Future<Map<String, dynamic>> exportMyPersonalData() async {
+    final result = await api.json('GET', '/auth/my-data');
+    return Map<String, dynamic>.from(result);
+  }
+
+  Future<Map<String, dynamic>> deleteMyAccount(String password) async {
+    final result = await api.json(
+      'DELETE',
+      '/auth/account',
+      body: {'password': password, 'confirmed': true},
+    );
+    await _vault?.clear().catchError((_) {});
+    api.token = null;
+    await logout();
     return Map<String, dynamic>.from(result);
   }
 
@@ -408,9 +454,18 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
     return Map<String, dynamic>.from(result);
   }
 
-  Future<String> exportAdminReport({required String format, int? days}) async {
+  Future<String> exportAdminReport({
+    required String format,
+    int? days,
+    bool emergencyOnly = false,
+    String? urgency,
+  }) async {
     final params = <String>['format=${Uri.encodeQueryComponent(format)}'];
     if (days != null) params.add('days=$days');
+    if (emergencyOnly) params.add('emergencyOnly=1');
+    if (urgency != null && urgency.trim().isNotEmpty) {
+      params.add('urgency=${Uri.encodeQueryComponent(urgency.trim())}');
+    }
     return api.rawText('GET', '/admin/reports/export?${params.join('&')}');
   }
 
@@ -481,12 +536,31 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
     });
   }
 
+  Future<Map<String, dynamic>> publicMapOverview({
+    String? severity,
+    String? province,
+  }) async {
+    final params = <String>[];
+    if (severity != null && severity.isNotEmpty) {
+      params.add('severity=${Uri.encodeQueryComponent(severity)}');
+    }
+    if (province != null && province.isNotEmpty) {
+      params.add('province=${Uri.encodeQueryComponent(province)}');
+    }
+    final query = params.isEmpty ? '' : '?${params.join('&')}';
+    final result = await api.json('GET', '/public/map/overview$query');
+    return Map<String, dynamic>.from(result);
+  }
+
   Future<Map<String, dynamic>> mapOverview({
     String? severity,
     String? type,
     String? urgency,
     String? province,
   }) async {
+    if (!signedIn) {
+      return publicMapOverview(severity: severity, province: province);
+    }
     final params = <String>[];
     if (severity != null && severity.isNotEmpty) {
       params.add('severity=${Uri.encodeQueryComponent(severity)}');
@@ -594,10 +668,28 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
     return Map<String, dynamic>.from(result);
   }
 
+  bool _isOpenRescueTask(Json t) {
+    final status = (t['status'] ?? '').toString();
+    final stage = (t['stage'] ?? '').toString();
+    final verification = (t['verification'] ?? '').toString();
+    if (status == 'completed' ||
+        status == 'cancelled' ||
+        status == 'invalid') {
+      return false;
+    }
+    if (stage == 'completed' || stage == 'cancelled') {
+      return false;
+    }
+    if (verification == 'invalid') {
+      return false;
+    }
+    return true;
+  }
+
   Future<Map<String, dynamic>> downloadRescueOfflineBundle() async {
     final result = await api.json('GET', '/dispatch/offline-bundle');
     final now = DateTime.now().toUtc();
-    final tasks = _jsonList(result['tasks']);
+    final tasks = _jsonList(result['tasks']).where(_isOpenRescueTask).toList();
     final hazards = _jsonList(result['hazards']);
     final bundlePayload = {
       'generatedAt': (result['generatedAt'] ?? now.toIso8601String()).toString(),
@@ -612,7 +704,10 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
     rescueBundleSyncedAt = DateTime.tryParse(bundlePayload['generatedAt'].toString()) ?? now;
     await purgeExpiredRescueBundles(notify: false);
     notifyListeners();
-    return Map<String, dynamic>.from(result);
+    return {
+      ...Map<String, dynamic>.from(result),
+      'tasks': List<Json>.from(rescueOfflineTasks),
+    };
   }
 
   Future<void> _loadRescueOfflineState() async {
@@ -653,8 +748,7 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
     final retained = <Json>[];
     for (final t in rescueOfflineTasks) {
       final exp = DateTime.tryParse((t['expiresAt'] ?? '').toString());
-      final status = (t['status'] ?? '').toString();
-      if (status == 'completed' || status == 'cancelled' || (exp != null && !exp.isAfter(now))) {
+      if (!_isOpenRescueTask(t) || (exp != null && !exp.isAfter(now))) {
         removed++;
       } else {
         retained.add(t);
@@ -733,8 +827,33 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
       _memoryRescueOutbox.sort((a, b) => (a['seq'] as num).compareTo(b['seq'] as num));
       rescueOutbox = List<Json>.from(_memoryRescueOutbox);
     }
-    if (command['action'] == 'return') {
+    if (command['action'] == 'return' || command['action'] == 'complete') {
       await removeRescueTaskPii(taskId);
+    } else if (command['action'] == 'progress' && command['progress'] != null) {
+      var changed = false;
+      rescueOfflineTasks = [
+        for (final t in rescueOfflineTasks)
+          if (t['id'] == taskId)
+            (() {
+              changed = true;
+              return <String, dynamic>{
+                ...t,
+                'status': command['progress'].toString(),
+                'revision': revision + 1,
+              };
+            })()
+          else
+            t,
+      ];
+      if (changed && _vault != null) {
+        await _write('rescue_bundle', {
+          'generatedAt':
+              rescueBundleSyncedAt?.toIso8601String() ??
+              DateTime.now().toUtc().toIso8601String(),
+          'tasks': rescueOfflineTasks,
+          'hazards': rescueOfflineHazards,
+        });
+      }
     }
     notifyListeners();
     if (autoFlush) {
@@ -765,17 +884,26 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
         if (opId == primaryOperationId) {
           primaryResult = response;
         }
-        // Cập nhật trạng thái cục bộ và xóa PII nếu trả nhiệm vụ.
-        if (cmd['action'] == 'return') {
+        // Cập nhật trạng thái cục bộ và xóa PII nếu trả hoặc hoàn thành nhiệm vụ.
+        if (cmd['action'] == 'return' || cmd['action'] == 'complete') {
           await removeRescueTaskPii(taskId);
         } else {
+          final nextRev = (response['revision'] as num?)?.toInt();
           rescueOfflineTasks = [
             for (final t in rescueOfflineTasks)
               if (t['id'] == taskId)
                 {
                   ...t,
-                  'revision': response['revision'] ?? t['revision'],
-                  'status': response['status'] ?? t['status'],
+                  'revision':
+                      (nextRev != null &&
+                          nextRev >= ((t['revision'] as num?)?.toInt() ?? 0))
+                      ? nextRev
+                      : t['revision'],
+                  'status':
+                      (nextRev != null &&
+                          nextRev >= ((t['revision'] as num?)?.toInt() ?? 0))
+                      ? (response['status'] ?? t['status'])
+                      : t['status'],
                 }
               else
                 t,
@@ -1163,7 +1291,10 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
     await _vault?.commit({}, ['camera-pending', 'camera-recovered']);
   }
 
-  Future<Json> submit(RequestDraft value) async {
+  Future<Json> submit(
+    RequestDraft value, {
+    String? pendingConsentVersion,
+  }) async {
     final error = value.validate(
       allowedTypes: reliefTypes,
       allowedUrgencies: urgencyLevels,
@@ -1183,6 +1314,8 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
       'kind': value.requestId == null ? 'create' : 'update',
       'requestId': value.requestId,
       'revision': value.revision,
+      if (pendingConsentVersion != null)
+        'pendingConsentVersion': pendingConsentVersion,
       'data': {
         ...value.values,
         'clientActionAt': DateTime.now().toUtc().toIso8601String(),
@@ -1300,6 +1433,16 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
         final evidenceIds = List<String>.from(body['evidenceIds'] ?? []);
         final photos = _jsonList(operation['photos']);
         final kind = operation['kind'];
+        if (operation['pendingConsentVersion'] != null &&
+            body['isEmergency'] != true) {
+          await api.json(
+            'POST',
+            '/auth/consent',
+            body: {'version': operation['pendingConsentVersion'].toString()},
+          );
+          operation.remove('pendingConsentVersion');
+          await _write('outbox:${operation['id']}', operation);
+        }
         if (kind == 'evidence') {
           for (final photo in photos) {
             if (photo['evidenceId'] != null) {

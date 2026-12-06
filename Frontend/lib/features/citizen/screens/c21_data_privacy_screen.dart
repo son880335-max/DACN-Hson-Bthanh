@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../core/widgets/app_header.dart';
+import '../../../core/widgets/personal_data_rights_section.dart';
 
 class C21DataPrivacyScreen extends StatelessWidget {
   const C21DataPrivacyScreen({super.key});
@@ -62,8 +63,10 @@ class C21DataPrivacyScreen extends StatelessWidget {
               title: '5. Quyền của Chủ thể Dữ liệu & Lưu trữ',
               icon: Icons.verified_user_outlined,
               content:
-                  'Bạn có quyền xem thông tin cá nhân, yêu cầu sửa đổi nội dung yêu cầu cứu trợ trước khi được tiếp nhận, yêu cầu xóa phiên đăng nhập bất kỳ lúc nào; dữ liệu nhạy cảm được dọn dẹp/ẩn danh định kỳ sau khi hoàn tất cứu trợ.',
+                  'Bạn có quyền xem và trích xuất toàn bộ dữ liệu cá nhân, rút lại sự đồng ý xử lý dữ liệu, yêu cầu sửa đổi nội dung yêu cầu cứu trợ trước khi được tiếp nhận, hoặc xóa tài khoản và ẩn danh dữ liệu khi không còn yêu cầu đang mở.',
             ),
+            const SizedBox(height: 24),
+            const PersonalDataRightsSection(),
             const SizedBox(height: 24),
             Container(
               padding: const EdgeInsets.all(16),

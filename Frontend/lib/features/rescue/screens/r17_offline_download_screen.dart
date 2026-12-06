@@ -10,6 +10,7 @@ import '../../../core/widgets/app_button.dart';
 import '../../../core/widgets/app_header.dart';
 import '../../../core/widgets/sync_status.dart';
 import '../../../core/widgets/vietnam_map_widget.dart';
+import '../../dispatch/dispatch_screen.dart';
 import 'r13_rescue_navigation_route_screen.dart';
 
 class R17OfflineDownloadScreen extends StatefulWidget {
@@ -198,8 +199,29 @@ class _R17OfflineDownloadScreenState extends State<R17OfflineDownloadScreen> {
     }
   }
 
+  Future<void> _openTaskDetail(Map<String, dynamic> task) async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => DispatchDetail(
+          item: task,
+          mode: 'assigned',
+          initialOfflineData: task,
+        ),
+      ),
+    );
+    if (mounted) setState(() {});
+  }
+
   void _openNavigation({Map<String, dynamic>? task}) {
-    final firstTask = task ?? reliefRepository.rescueOfflineTasks.firstOrNull;
+    final openTasks = reliefRepository.rescueOfflineTasks.where((t) {
+      final status = (t['status'] ?? '').toString();
+      final stage = (t['stage'] ?? '').toString();
+      return status != 'completed' &&
+          status != 'cancelled' &&
+          stage != 'completed' &&
+          stage != 'cancelled';
+    }).toList();
+    final firstTask = task ?? openTasks.firstOrNull;
     final loc = firstTask?['location'] as Map?;
     final data = firstTask?['data'] as Map?;
     final packPath = _downloadedPacks.isNotEmpty &&
@@ -214,7 +236,7 @@ class _R17OfflineDownloadScreenState extends State<R17OfflineDownloadScreen> {
           targetLat: (loc?['latitude'] as num?)?.toDouble(),
           targetLon: (loc?['longitude'] as num?)?.toDouble(),
           offlinePmtilesPath: packPath,
-          tasks: reliefRepository.rescueOfflineTasks,
+          tasks: openTasks,
         ),
       ),
     );
@@ -222,7 +244,14 @@ class _R17OfflineDownloadScreenState extends State<R17OfflineDownloadScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final tasks = reliefRepository.rescueOfflineTasks;
+    final tasks = reliefRepository.rescueOfflineTasks.where((t) {
+      final status = (t['status'] ?? '').toString();
+      final stage = (t['stage'] ?? '').toString();
+      return status != 'completed' &&
+          status != 'cancelled' &&
+          stage != 'completed' &&
+          stage != 'cancelled';
+    }).toList();
     final outbox = reliefRepository.rescueOutbox;
     final conflicts = reliefRepository.rescueConflicts;
     final totalPeople = tasks.fold<int>(
@@ -386,55 +415,117 @@ class _R17OfflineDownloadScreenState extends State<R17OfflineDownloadScreen> {
                         ),
                       ),
                     for (final item in tasks)
-                      Container(
-                        margin: const EdgeInsets.only(bottom: 10),
-                        padding: const EdgeInsets.all(14),
-                        decoration: BoxDecoration(
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 10),
+                        child: Material(
                           color: AppColors.surface,
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: AppColors.borderSubtle),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              '${item['urgency']} • ${item['people']} người • ${(item['status'] ?? '')}',
-                              style: AppTypography.cardTitle,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                            side: BorderSide(
+                              color:
+                                  (item['isEmergency'] == true ||
+                                      item['data']?['isEmergency'] == true)
+                                  ? const Color(0xFFDC2626)
+                                  : AppColors.borderSubtle,
+                              width:
+                                  (item['isEmergency'] == true ||
+                                      item['data']?['isEmergency'] == true)
+                                  ? 1.5
+                                  : 1.0,
                             ),
-                            const SizedBox(height: 4),
-                            Text(
-                              '${item['contact']?['name'] ?? ''} • SĐT: ${item['contact']?['phone'] ?? ''}',
-                              style: AppTypography.bodyMedium,
-                            ),
-                            Text(
-                              (item['data']?['address'] ?? item['region'] ?? '')
-                                  .toString(),
-                              style: AppTypography.secondary,
-                            ),
-                            const SizedBox(height: 8),
-                            Wrap(
-                              spacing: 8,
-                              children: [
-                                if (item['status'] == 'accepted')
-                                  OutlinedButton(
-                                    onPressed: () =>
-                                        _enqueueOfflineProgress(item, 'travelling'),
-                                    child: const Text('Đang di chuyển'),
+                          ),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(12),
+                            onTap: () => _openTaskDetail(item),
+                            child: Padding(
+                              padding: const EdgeInsets.all(14),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  if (item['isEmergency'] == true ||
+                                      item['data']?['isEmergency'] == true) ...[
+                                    Container(
+                                      margin: const EdgeInsets.only(bottom: 6),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 2,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: const Color(0xFFDC2626),
+                                        borderRadius: BorderRadius.circular(4),
+                                      ),
+                                      child: const Text(
+                                        'SOS KHẨN CẤP',
+                                        style: TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.bold,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                  Text(
+                                    '${item['urgency']} • ${item['people']} người • ${(statuses[item['status']] ?? item['status'] ?? '')}',
+                                    style: AppTypography.cardTitle,
                                   ),
-                                if (item['status'] == 'travelling')
-                                  OutlinedButton(
-                                    onPressed: () =>
-                                        _enqueueOfflineProgress(item, 'arrived'),
-                                    child: const Text('Đã đến nơi'),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    '${item['contact']?['name'] ?? ''} • SĐT: ${item['contact']?['phone'] ?? ''}',
+                                    style: AppTypography.bodyMedium,
                                   ),
-                                TextButton.icon(
-                                  onPressed: () => _openNavigation(task: item),
-                                  icon: const Icon(Icons.navigation, size: 18),
-                                  label: const Text('Chỉ đường'),
-                                ),
-                              ],
+                                  Text(
+                                    (item['data']?['address'] ??
+                                            item['region'] ??
+                                            '')
+                                        .toString(),
+                                    style: AppTypography.secondary,
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Wrap(
+                                    spacing: 8,
+                                    runSpacing: 6,
+                                    children: [
+                                      OutlinedButton.icon(
+                                        onPressed: () => _openTaskDetail(item),
+                                        icon: const Icon(
+                                          Icons.info_outline,
+                                          size: 18,
+                                        ),
+                                        label: const Text('Xem chi tiết'),
+                                      ),
+                                      if (item['status'] == 'accepted')
+                                        OutlinedButton(
+                                          onPressed: () =>
+                                              _enqueueOfflineProgress(
+                                                item,
+                                                'travelling',
+                                              ),
+                                          child: const Text('Đang di chuyển'),
+                                        ),
+                                      if (item['status'] == 'travelling')
+                                        OutlinedButton(
+                                          onPressed: () =>
+                                              _enqueueOfflineProgress(
+                                                item,
+                                                'arrived',
+                                              ),
+                                          child: const Text('Đã đến nơi'),
+                                        ),
+                                      TextButton.icon(
+                                        onPressed: () =>
+                                            _openNavigation(task: item),
+                                        icon: const Icon(
+                                          Icons.navigation,
+                                          size: 18,
+                                        ),
+                                        label: const Text('Chỉ đường'),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ),
                             ),
-                          ],
+                          ),
                         ),
                       ),
                     const SizedBox(height: 16),

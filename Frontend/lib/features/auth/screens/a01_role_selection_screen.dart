@@ -26,6 +26,17 @@ class A01RoleSelectionScreen extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  if (Navigator.of(context).canPop()) ...[
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton.icon(
+                        onPressed: () => Navigator.of(context).pop(),
+                        icon: const Icon(Icons.arrow_back),
+                        label: const Text('Quay lại chế độ Khách (Người dân)'),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                  ],
                   // Top Emergency Hotlines
                   Container(
                     padding: const EdgeInsets.symmetric(

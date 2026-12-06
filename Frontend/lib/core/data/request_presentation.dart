@@ -15,6 +15,11 @@ Json requestCard(Json request) => {
   'phone': request['contact']?['phone'] ?? '',
   'time': formatTimestamp(request['createdAt']),
   'isUrgent': request['urgency'] == 'Khẩn cấp',
+  'isEmergency':
+      request['isEmergency'] == true || request['data']?['isEmergency'] == true,
+  'legalBasis':
+      (request['legalBasis'] ?? request['data']?['legalBasis'] ?? 'consent')
+          .toString(),
   'status': stageStatus(request['stage']),
   'distance': '',
   'tools': '',
@@ -45,6 +50,8 @@ String requestFieldLabel(String field) =>
       'locationSource': 'Cách xác định vị trí',
       'locationConfirmedAt': 'Thời điểm xác nhận vị trí',
       'clientActionAt': 'Thời điểm gửi',
+      'isEmergency': 'Báo cáo khẩn cấp SOS',
+      'legalBasis': 'Căn cứ pháp lý',
       'evidenceIds': 'Ảnh đính kèm',
     }[field] ??
     'Thông tin khác';

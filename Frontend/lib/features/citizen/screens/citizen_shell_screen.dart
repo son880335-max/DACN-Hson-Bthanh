@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 
 import '../../../core/data/relief_repository.dart';
+import '../../../core/widgets/auth_guard.dart';
 import '../../../core/widgets/sync_status.dart';
 import '../../../core/theme/app_colors.dart';
 import 'c01_home_screen.dart';
@@ -40,6 +41,7 @@ class _CitizenShellScreenState extends State<CitizenShellScreen> {
   }
 
   Future<void> _restoreCamera() async {
+    if (!reliefRepository.signedIn) return;
     final owner = reliefRepository.account?['id'];
     try {
       final pending = await reliefRepository.hasPendingCamera();
@@ -102,7 +104,15 @@ class _CitizenShellScreenState extends State<CitizenShellScreen> {
           ),
           child: BottomNavigationBar(
             currentIndex: _currentIndex,
-            onTap: (index) {
+            onTap: (index) async {
+              if (index == 1 && !reliefRepository.signedIn) {
+                final ok = await ensureCitizenSignedIn(
+                  context,
+                  reason:
+                      'Đăng nhập để xem và theo dõi các yêu cầu cứu trợ của bạn.',
+                );
+                if (!ok || !mounted) return;
+              }
               setState(() {
                 _currentIndex = index;
                 _visited.add(index);

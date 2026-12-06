@@ -11,7 +11,14 @@ import 'a03_citizen_register_screen.dart';
 import 'a05_forgot_password_screen.dart';
 
 class A02CitizenLoginScreen extends StatefulWidget {
-  const A02CitizenLoginScreen({super.key});
+  final bool returnResultOnSuccess;
+  final String? initialPhone;
+
+  const A02CitizenLoginScreen({
+    super.key,
+    this.returnResultOnSuccess = false,
+    this.initialPhone,
+  });
 
   @override
   State<A02CitizenLoginScreen> createState() => _A02CitizenLoginScreenState();
@@ -23,6 +30,14 @@ class _A02CitizenLoginScreenState extends State<A02CitizenLoginScreen> {
   bool _obscurePassword = true;
   bool _isLoading = false;
 
+  @override
+  void initState() {
+    super.initState();
+    if (widget.initialPhone != null && widget.initialPhone!.isNotEmpty) {
+      _phoneController.text = widget.initialPhone!;
+    }
+  }
+
   Future<void> _login() async {
     if (_isLoading) return;
     setState(() => _isLoading = true);
@@ -33,6 +48,10 @@ class _A02CitizenLoginScreenState extends State<A02CitizenLoginScreen> {
         'citizen',
       );
       if (!mounted) return;
+      if (widget.returnResultOnSuccess) {
+        Navigator.of(context).pop(true);
+        return;
+      }
       Navigator.of(context).pushAndRemoveUntil(
         MaterialPageRoute(builder: (_) => const CitizenShellScreen()),
         (_) => false,
@@ -181,12 +200,21 @@ class _A02CitizenLoginScreenState extends State<A02CitizenLoginScreen> {
                   children: [
                     Text('Chưa có tài khoản? ', style: AppTypography.secondary),
                     TextButton(
-                      onPressed: () {
-                        Navigator.of(context).push(
+                      onPressed: () async {
+                        final registeredPhone =
+                            await Navigator.of(context).push<String>(
                           MaterialPageRoute(
-                            builder: (_) => const A03CitizenRegisterScreen(),
+                            builder: (_) => A03CitizenRegisterScreen(
+                              returnResultOnSuccess:
+                                  widget.returnResultOnSuccess,
+                            ),
                           ),
                         );
+                        if (registeredPhone != null &&
+                            registeredPhone.isNotEmpty &&
+                            mounted) {
+                          _phoneController.text = registeredPhone;
+                        }
                       },
                       child: Text(
                         'Đăng ký',

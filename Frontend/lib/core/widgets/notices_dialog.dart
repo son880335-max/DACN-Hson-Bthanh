@@ -3,9 +3,17 @@ import 'package:permission_handler/permission_handler.dart';
 
 import '../data/relief_repository.dart';
 import '../data/request_presentation.dart';
+import 'auth_guard.dart';
 import 'sync_status.dart';
 
 Future<void> showNotices(BuildContext context) async {
+  if (!reliefRepository.signedIn) {
+    final signedIn = await ensureCitizenSignedIn(
+      context,
+      reason: 'Đăng nhập để xem thông báo tiến độ yêu cầu và cảnh báo lũ.',
+    );
+    if (!signedIn || !context.mounted) return;
+  }
   await reliefRepository.refresh();
   if (!context.mounted) return;
   await showDialog<void>(

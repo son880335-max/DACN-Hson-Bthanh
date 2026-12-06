@@ -23,6 +23,8 @@ class RequestDraft {
              'urgency': 'Cao',
              'address': '',
              'landmark': '',
+             'isEmergency': false,
+             'legalBasis': 'consent',
              'evidenceIds': <String>[],
            },
        photos = photos ?? [];
@@ -36,19 +38,33 @@ class RequestDraft {
     'requestId': requestId,
     'revision': revision,
   };
-  factory RequestDraft.fromJson(Json json) => RequestDraft(
-    values: Map<String, dynamic>.from(json['values']),
-    requestId: json['requestId'],
-    revision: json['revision'],
-    photos: (json['photos'] as List? ?? [])
-        .map((e) => Map<String, dynamic>.from(e))
-        .toList(),
-  );
-  factory RequestDraft.fromRequest(Json request) => RequestDraft(
-    values: Map<String, dynamic>.from(request['data']),
-    requestId: request['id'],
-    revision: request['revision'],
-  );
+  factory RequestDraft.fromJson(Json json) {
+    final raw = Map<String, dynamic>.from(json['values'] as Map);
+    return RequestDraft(
+      values: {
+        'isEmergency': false,
+        'legalBasis': 'consent',
+        ...raw,
+      },
+      requestId: json['requestId'],
+      revision: json['revision'],
+      photos: (json['photos'] as List? ?? [])
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList(),
+    );
+  }
+  factory RequestDraft.fromRequest(Json request) {
+    final raw = Map<String, dynamic>.from(request['data'] as Map);
+    return RequestDraft(
+      values: {
+        'isEmergency': request['isEmergency'] == true,
+        'legalBasis': (request['legalBasis'] ?? 'consent').toString(),
+        ...raw,
+      },
+      requestId: request['id'],
+      revision: request['revision'],
+    );
+  }
   static const defaultReliefTypes = [
     'Sơ tán',
     'Thực phẩm',
@@ -88,9 +104,14 @@ class RequestDraft {
     if (prioritySum > people) {
       return 'Tổng số người trong các nhóm ưu tiên ($prioritySum) không được vượt quá tổng số người cần hỗ trợ ($people).';
     }
+    final isEmergency = values['isEmergency'] == true;
+    final legalBasis = (values['legalBasis'] ?? 'consent').toString();
+    if (!['consent', 'vital_interest'].contains(legalBasis)) {
+      return 'Căn cứ pháp lý xử lý dữ liệu chưa hợp lệ.';
+    }
     final description = values['description'];
     if (description is! String ||
-        description.trim().isEmpty ||
+        (!isEmergency && description.trim().isEmpty) ||
         description.trim().length > 4000) {
       return 'Nhập mô tả tình trạng, tối đa 4000 ký tự.';
     }

@@ -11,6 +11,10 @@ const Map<String, String> dispatchErrorMessages = {
   'STALE_TASK': 'Nhiệm vụ đã thay đổi. Hãy tải lại.',
   'RATE_LIMITED': 'Quá giới hạn truy vấn vị trí. Vui lòng thử lại sau.',
   'TASK_UNAVAILABLE': 'Yêu cầu hiện không đủ điều kiện điều phối.',
+  'CONSENT_REQUIRED':
+      'Vui lòng đồng ý chính sách bảo vệ dữ liệu cá nhân trước khi gửi yêu cầu.',
+  'ACTIVE_WORK_EXISTS':
+      'Tài khoản còn yêu cầu hoặc nhiệm vụ đang mở nên chưa thể xóa.',
 };
 
 class ApiFailure implements Exception {

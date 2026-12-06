@@ -10,7 +10,10 @@ import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../core/widgets/app_button.dart';
 import '../../../core/widgets/app_header.dart';
+import '../../../core/widgets/auth_guard.dart';
 import '../../../core/widgets/status_chip.dart';
+import '../../auth/screens/a02_citizen_login_screen.dart';
+import '../../auth/screens/a03_citizen_register_screen.dart';
 import 'c02_request_wizard_step1_screen.dart';
 import 'c08_request_detail_waiting_screen.dart';
 import '../../dispatch/dispatch_screen.dart';
@@ -31,7 +34,9 @@ class _C07MyRequestsScreenState extends State<C07MyRequestsScreen> {
   void initState() {
     super.initState();
     reliefRepository.addListener(_changed);
-    reliefRepository.refresh();
+    if (reliefRepository.signedIn) {
+      reliefRepository.refresh();
+    }
   }
 
   void _changed() {
@@ -70,16 +75,108 @@ class _C07MyRequestsScreenState extends State<C07MyRequestsScreen> {
           IconButton(
             tooltip: 'Tiến độ và lịch sử',
             icon: const Icon(Icons.history),
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute<void>(
-                builder: (_) => const DispatchScreen('mine'),
-              ),
-            ),
+            onPressed: () async {
+              if (!await ensureCitizenSignedIn(
+                context,
+                reason: 'Đăng nhập để xem lịch sử yêu cầu cứu trợ của bạn.',
+              )) {
+                return;
+              }
+              if (!context.mounted) return;
+              Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => const DispatchScreen('mine'),
+                ),
+              );
+            },
           ),
         ],
       ),
       body: SafeArea(
-        child: Column(
+        child: !reliefRepository.signedIn
+            ? Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 420),
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Container(
+                      padding: const EdgeInsets.all(20),
+                      decoration: BoxDecoration(
+                        color: AppColors.surface,
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(color: AppColors.borderSubtle),
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.lock_person_outlined,
+                            size: 48,
+                            color: AppColors.primary,
+                          ),
+                          const SizedBox(height: 12),
+                          Text(
+                            'Đăng nhập để theo dõi yêu cầu',
+                            style: AppTypography.cardTitle,
+                            textAlign: TextAlign.center,
+                          ),
+                          const SizedBox(height: 8),
+                          Text(
+                            'Các yêu cầu cứu trợ và lịch sử tiếp nhận được bảo mật theo tài khoản Người dân đã xác thực.',
+                            style: AppTypography.secondary,
+                            textAlign: TextAlign.center,
+                          ),
+                          const SizedBox(height: 20),
+                          AppButton(
+                            text: 'Đăng nhập',
+                            icon: Icons.login,
+                            onPressed: () {
+                              Navigator.of(context).push<bool>(
+                                MaterialPageRoute(
+                                  builder: (_) => const A02CitizenLoginScreen(
+                                    returnResultOnSuccess: true,
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+                          const SizedBox(height: 10),
+                          AppButton(
+                            text: 'Đăng ký tài khoản',
+                            variant: AppButtonVariant.secondary,
+                            icon: Icons.person_add_outlined,
+                            onPressed: () async {
+                              final phone =
+                                  await Navigator.of(context).push<String>(
+                                MaterialPageRoute(
+                                  builder: (_) =>
+                                      const A03CitizenRegisterScreen(
+                                    returnResultOnSuccess: true,
+                                  ),
+                                ),
+                              );
+                              if (phone != null &&
+                                  phone.isNotEmpty &&
+                                  context.mounted &&
+                                  !reliefRepository.signedIn) {
+                                await Navigator.of(context).push<bool>(
+                                  MaterialPageRoute(
+                                    builder: (_) => A02CitizenLoginScreen(
+                                      returnResultOnSuccess: true,
+                                      initialPhone: phone,
+                                    ),
+                                  ),
+                                );
+                              }
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              )
+            : Column(
           children: [
             // Filter Pills
             Container(
@@ -169,11 +266,14 @@ class _C07MyRequestsScreenState extends State<C07MyRequestsScreen> {
     );
   }
 
-  void _tryCreateNewRequest() {
-    if (!reliefRepository.signedIn) {
-      showFailure(context, 'Đăng nhập để gửi yêu cầu.');
+  Future<void> _tryCreateNewRequest() async {
+    if (!await ensureCitizenSignedIn(
+      context,
+      reason: 'Đăng nhập để gửi yêu cầu cứu trợ mới.',
+    )) {
       return;
     }
+    if (!mounted) return;
     if (reliefRepository.operations.any((o) => o['kind'] != 'evidence')) {
       showFailure(
         context,
@@ -321,11 +421,37 @@ class _C07MyRequestsScreenState extends State<C07MyRequestsScreen> {
               spacing: 8,
               runSpacing: 8,
               children: [
-                Text(
-                  shortRequestId(item['id']),
-                  style: AppTypography.cardTitle.copyWith(
-                    color: AppColors.primary,
-                  ),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      shortRequestId(item['id']),
+                      style: AppTypography.cardTitle.copyWith(
+                        color: AppColors.primary,
+                      ),
+                    ),
+                    if (item['isEmergency'] == true) ...[
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFDC2626),
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        child: const Text(
+                          'SOS KHẨN CẤP',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 11,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
                 StatusChip(status: item['status'] as RequestStatus),
               ],

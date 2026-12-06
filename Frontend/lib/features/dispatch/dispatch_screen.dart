@@ -391,16 +391,55 @@ class _DispatchScreenState extends State<DispatchScreen> {
               ),
             for (final item in items)
               Card(
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  side:
+                      (item['isEmergency'] == true ||
+                          item['data']?['isEmergency'] == true)
+                      ? const BorderSide(color: Color(0xFFDC2626), width: 1.5)
+                      : BorderSide.none,
+                ),
                 child: Padding(
                   padding: const EdgeInsets.all(16),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
+                      if (item['isEmergency'] == true ||
+                          item['data']?['isEmergency'] == true)
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: Container(
+                            margin: const EdgeInsets.only(bottom: 6),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFDC2626),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: const Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.sos, size: 14, color: Colors.white),
+                                SizedBox(width: 4),
+                                Text(
+                                  'SOS KHẨN CẤP',
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
                       Text(
                         '${item['urgency']} · ${item['people']} người',
                         style: Theme.of(context).textTheme.titleMedium,
                       ),
-                      Text((item['types'] as List).join(', ')),
+                      Text(((item['types'] as List?) ?? const []).join(', ')),
                       if (!waiting)
                         Text(statuses[item['status']] ?? 'Chưa rõ trạng thái'),
                       if (item['linked'] == true)
@@ -456,10 +495,12 @@ class DispatchDetail extends StatefulWidget {
     required this.item,
     required this.mode,
     this.onConflict,
+    this.initialOfflineData,
   });
   final Json item;
   final String mode;
   final VoidCallback? onConflict;
+  final Json? initialOfflineData;
 
   @override
   State<DispatchDetail> createState() => _DispatchDetailState();
@@ -478,6 +519,19 @@ class _DispatchDetailState extends State<DispatchDetail> {
   @override
   void initState() {
     super.initState();
+    if (widget.initialOfflineData != null) {
+      current = {
+        ...Map<String, dynamic>.from(widget.initialOfflineData!),
+        'cached': true,
+      };
+    } else if (!waiting &&
+        widget.item['data'] is Map &&
+        widget.item['contact'] is Map) {
+      current = {
+        ...Map<String, dynamic>.from(widget.item),
+        'cached': true,
+      };
+    }
     if (!waiting) unawaited(read());
   }
 
@@ -491,12 +545,20 @@ class _DispatchDetailState extends State<DispatchDetail> {
         });
       }
     } catch (exception) {
-      if (exception is ApiFailure && exception.retryable) {
-        final offlineCopy = await reliefRepository.cachedRescueTask(id);
+      final isRetryable = exception is! ApiFailure || exception.retryable;
+      if (isRetryable) {
+        final offlineCopy =
+            await reliefRepository.cachedRescueTask(id) ??
+            widget.initialOfflineData ??
+            (widget.item['data'] is Map ? widget.item : null);
         if (offlineCopy != null && mounted) {
           setState(() {
-            current = {...offlineCopy, 'cached': true};
-            error = 'Đang xem bản lưu ngoại tuyến (dữ liệu liên hệ tự động xóa sau 24 giờ).';
+            current = {
+              ...Map<String, dynamic>.from(offlineCopy),
+              'cached': true,
+            };
+            error =
+                'Đang xem bản lưu ngoại tuyến (dữ liệu liên hệ tự động xóa sau 24 giờ).';
           });
           return;
         }
@@ -572,6 +634,23 @@ class _DispatchDetailState extends State<DispatchDetail> {
         );
         if (command['action'] == 'return' || command['action'] == 'complete') {
           Navigator.pop(context);
+        } else {
+          final updated = await reliefRepository.cachedRescueTask(id);
+          if (mounted) {
+            setState(() {
+              current = updated != null
+                  ? {...updated, 'cached': true}
+                  : {
+                      ...?current,
+                      'status': command['progress'] ?? current?['status'],
+                      'revision':
+                          (((current ?? widget.item)['revision'] as num?)
+                                  ?.toInt() ??
+                              1) +
+                          1,
+                    };
+            });
+          }
         }
         return;
       }
@@ -692,9 +771,18 @@ class _DispatchDetailState extends State<DispatchDetail> {
   @override
   Widget build(BuildContext context) {
     final item = current ?? widget.item;
-    final data = (current?['data'] as Json?) ?? {};
-    final contact = (current?['contact'] as Json?) ?? {};
+    final data = (current?['data'] as Map?) != null
+        ? Map<String, dynamic>.from(current!['data'] as Map)
+        : <String, dynamic>{};
+    final contact = (current?['contact'] as Map?) != null
+        ? Map<String, dynamic>.from(current!['contact'] as Map)
+        : <String, dynamic>{};
     final status = item['status'] as String?;
+    final typesList = ((item['types'] as List?) ?? (data['types'] as List?) ?? const []);
+    final isEmergency =
+        item['isEmergency'] == true || data['isEmergency'] == true;
+    final legalBasis =
+        (item['legalBasis'] ?? data['legalBasis'] ?? '').toString();
     final enabled = !busy && pending == null;
     final active = [
       'waiting',
@@ -711,13 +799,47 @@ class _DispatchDetailState extends State<DispatchDetail> {
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
+            if (isEmergency)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Container(
+                  margin: const EdgeInsets.only(bottom: 8),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 4,
+                  ),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFDC2626),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.sos, size: 16, color: Colors.white),
+                      SizedBox(width: 6),
+                      Text(
+                        'SOS KHẨN CẤP',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
             SelectableText(id),
             Text(
               statuses[status] ?? '',
               style: Theme.of(context).textTheme.headlineSmall,
             ),
-            Text('${item['urgency']} · ${item['people']} người'),
-            Text((item['types'] as List).join(', ')),
+            Text('${item['urgency'] ?? data['urgency'] ?? ''} · ${item['people'] ?? data['people'] ?? 1} người'),
+            if (typesList.isNotEmpty) Text(typesList.join(', ')),
+            if (legalBasis == 'vital_interest')
+              const Text(
+                'Căn cứ pháp lý: Bảo vệ tính mạng khẩn cấp (Luật BVDLCN 2025)',
+              ),
             if (item['teamName'] != null)
               Text('Đội phụ trách: ${item['teamName']}'),
             if (item['linked'] == true)
@@ -729,10 +851,17 @@ class _DispatchDetailState extends State<DispatchDetail> {
             if (data.isNotEmpty) ...[
               const Divider(),
               Text('Tình trạng: ${data['description'] ?? ''}'),
+              if (typesList.isNotEmpty)
+                Text('Loại nhu cầu: ${typesList.join(', ')}'),
+              Text(
+                'Nhóm yếu thế: Người cao tuổi: ${data['elderly'] ?? 0} • Trẻ em: ${data['children'] ?? 0} • Khuyết tật: ${data['disabled'] ?? 0} • Chăm sóc đặc biệt: ${data['special'] ?? 0}',
+              ),
+              if ((data['specialNotes'] ?? '').toString().trim().isNotEmpty)
+                Text('Ghi chú chăm sóc: ${data['specialNotes']}'),
               Text('Địa chỉ: ${data['address'] ?? ''}'),
               Text('Chỉ dẫn: ${data['landmark'] ?? ''}'),
-              Text('Liên hệ: ${contact['name']} · ${contact['phone']}'),
-              if (current?['location'] case final Json location)
+              Text('Liên hệ: ${contact['name'] ?? ''} · ${contact['phone'] ?? ''}'),
+              if (current?['location'] case final Map location)
                 Text(
                   'Tọa độ: ${location['latitude']}, ${location['longitude']}',
                 ),

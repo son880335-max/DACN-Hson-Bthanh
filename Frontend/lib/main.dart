@@ -6,7 +6,6 @@ import 'features/citizen/screens/citizen_shell_screen.dart';
 import 'features/admin/screens/admin_shell_screen.dart';
 import 'features/rescue/screens/rescue_shell_screen.dart';
 import 'core/theme/app_theme.dart';
-import 'features/auth/screens/a01_role_selection_screen.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -29,10 +28,9 @@ class FloodReliefApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       theme: AppTheme.lightTheme,
       home: switch (reliefRepository.account?['role']) {
-        'citizen' => const CitizenShellScreen(),
         'rescue' => const RescueShellScreen(),
         'admin' => const AdminShellScreen(),
-        _ => const A01RoleSelectionScreen(),
+        _ => const CitizenShellScreen(),
       },
     );
   }

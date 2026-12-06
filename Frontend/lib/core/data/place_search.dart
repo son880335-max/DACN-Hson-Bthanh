@@ -42,7 +42,8 @@ class PlaceSearchService {
         .get(
           uri,
           headers: const {
-            'User-Agent': 'FloodReliefAppVN/1.0 (https://localhost)',
+            'User-Agent':
+                'FloodReliefAppVN/1.0 (Vietnam Flood Relief; contact: son880335@gmail.com)',
             'Accept': 'application/json',
           },
         )
