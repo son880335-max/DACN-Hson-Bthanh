@@ -3,6 +3,7 @@ import '../../../core/data/request_presentation.dart';
 import 'package:flutter/material.dart';
 
 import '../../citizen/screens/c08_request_detail_waiting_screen.dart';
+import '../../dispatch/dispatch_screen.dart';
 import '../../../core/data/relief_repository.dart';
 import '../../../core/data/request_draft.dart';
 import '../../../core/widgets/sync_status.dart';
@@ -45,11 +46,16 @@ class _M03AdminRequestsLookupScreenState
     super.dispose();
   }
 
-  void _assignTeamDialog(Json request) {
-    showFailure(
-      context,
-      'Chức năng phân công đội chưa khả dụng. Chưa thay đổi đội phụ trách.',
+  Future<void> _assignTeamDialog(Json request) async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => DispatchDetail(
+          item: request,
+          mode: 'admin',
+        ),
+      ),
     );
+    if (mounted) await reliefRepository.refresh();
   }
 
   @override
@@ -81,7 +87,7 @@ class _M03AdminRequestsLookupScreenState
             icon: const Icon(Icons.refresh),
           ),
         ],
-        showBackButton: false,
+        showBackButton: Navigator.of(context).canPop(),
       ),
       body: SafeArea(
         child: Column(

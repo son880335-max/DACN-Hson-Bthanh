@@ -2,6 +2,7 @@ import '../../../core/data/request_presentation.dart';
 
 import 'package:flutter/material.dart';
 
+import '../../../core/widgets/evidence_preview.dart';
 import '../../../core/widgets/request_review_panel.dart';
 import 'c02_request_wizard_step1_screen.dart';
 import '../../../core/data/relief_repository.dart';
@@ -13,6 +14,7 @@ import '../../../core/theme/app_typography.dart';
 import '../../../core/widgets/app_button.dart';
 import '../../../core/widgets/app_header.dart';
 import '../../../core/widgets/status_chip.dart';
+import 'c10_track_rescue_screen.dart';
 
 class C08RequestDetailWaitingScreen extends StatefulWidget {
   final String requestId;
@@ -95,6 +97,25 @@ class _C08RequestDetailWaitingScreenState
       await _reload();
     } catch (error) {
       if (mounted) showFailure(context, error);
+      await _reload();
+    }
+  }
+
+  Future<void> _showFeedbackDialog() async {
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (_) => _FeedbackDialog(
+        requestId: widget.requestId,
+        existing: _request?['feedback'] as Json?,
+      ),
+    );
+    if (saved == true && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Đã ghi nhận xác nhận và phản hồi của bạn.'),
+          backgroundColor: AppColors.primary,
+        ),
+      );
       await _reload();
     }
   }
@@ -306,8 +327,14 @@ class _C08RequestDetailWaitingScreenState
                     ),
                     _buildTimelineStep(
                       title: 'Hoàn thành hỗ trợ',
-                      subtitle: isCompleted ? 'Đã ghi nhận hoàn thành hỗ trợ' : 'Bàn giao nhu yếu phẩm hoặc đưa người về nơi an toàn',
-                      time: '--:--',
+                      subtitle: isCompleted
+                          ? 'Đã ghi nhận hoàn thành hỗ trợ'
+                          : 'Bàn giao nhu yếu phẩm hoặc đưa người về nơi an toàn',
+                      time: request['outcome']?['completedAt'] != null
+                          ? formatTimestamp(
+                              request['outcome']['completedAt']?.toString(),
+                            )
+                          : '--:--',
                       isCompleted: isCompleted,
                       isCurrent: false,
                       isLast: true,
@@ -316,6 +343,89 @@ class _C08RequestDetailWaitingScreenState
                 ),
               ),
               const SizedBox(height: 20),
+
+              if (request['outcome'] != null ||
+                  (request['completionEvidence'] as List? ?? []).isNotEmpty) ...[
+                Text('Kết quả cứu trợ & Bằng chứng', style: AppTypography.sectionTitle),
+                const SizedBox(height: 12),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: AppColors.surface,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: AppColors.borderSubtle),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (request['outcome'] case final Json outcome) ...[
+                        if (outcome['teamName'] != null)
+                          _buildInfoItem('Đội thực hiện:', outcome['teamName'].toString()),
+                        if (outcome['completedAt'] != null)
+                          _buildInfoItem(
+                            'Thời gian hoàn thành:',
+                            formatTimestamp(outcome['completedAt']?.toString(), seconds: true),
+                          ),
+                        if (outcome['peopleReached'] != null)
+                          _buildInfoItem(
+                            'Số người đã tiếp cận:',
+                            '${outcome['peopleReached']} người',
+                          ),
+                        if ((outcome['deliveredItems'] as List? ?? []).isNotEmpty)
+                          _buildInfoItem(
+                            'Hàng cứu trợ đã bàn giao:',
+                            (outcome['deliveredItems'] as List)
+                                .map((d) => '${d['type']}: ${d['quantity']} ${d['unit'] ?? 'phần'}')
+                                .join(', '),
+                          ),
+                        if ((outcome['notes'] ?? '').toString().isNotEmpty)
+                          _buildInfoItem('Ghi chú kết quả:', outcome['notes'].toString()),
+                      ],
+                      if ((request['completionEvidence'] as List? ?? []).isNotEmpty) ...[
+                        Text('Ảnh sau cứu trợ:', style: AppTypography.secondaryMedium),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            for (final ev in request['completionEvidence'] as List)
+                              RemoteEvidencePreview(id: ev['id'].toString()),
+                          ],
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 20),
+              ],
+
+              if (request['feedback'] case final Json fb) ...[
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: AppColors.primaryContainer,
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Phản hồi của bạn', style: AppTypography.cardTitle),
+                      const SizedBox(height: 6),
+                      Text(
+                        '${fb['confirmedReceived'] == true ? 'Đã xác nhận nhận hỗ trợ' : 'Chưa xác nhận'}${fb['rating'] != null ? ' • ${fb['rating']}/5 sao' : ''}',
+                        style: AppTypography.bodyMedium,
+                      ),
+                      if ((fb['comment'] ?? '').toString().isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        Text(fb['comment'].toString(), style: AppTypography.body),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 20),
+              ],
 
               // Request Details
               Text('Nội dung đã gửi', style: AppTypography.sectionTitle),
@@ -358,12 +468,11 @@ class _C08RequestDetailWaitingScreenState
               else if (isCompleted) ...[
                 // When Completed: NEVER show Cancel button! Show feedback and home actions
                 AppButton(
-                  text: 'Đánh giá chất lượng hỗ trợ',
+                  text: request['feedback'] == null
+                      ? 'Xác nhận đã nhận & Phản hồi'
+                      : 'Cập nhật phản hồi',
                   icon: Icons.star_rate,
-                  onPressed: () => showFailure(
-                    context,
-                    'Chức năng đánh giá chưa khả dụng. Chưa gửi phản hồi.',
-                  ),
+                  onPressed: _showFeedbackDialog,
                 ),
                 const SizedBox(height: 10),
                 AppButton(
@@ -376,23 +485,12 @@ class _C08RequestDetailWaitingScreenState
                 AppButton(
                   text: 'Theo dõi vị trí đội cứu hộ',
                   icon: Icons.map,
-                  onPressed: () => showFailure(
-                    context,
-                    'Chức năng theo dõi vị trí đội cứu hộ chưa khả dụng.',
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) =>
+                          C10TrackRescueScreen(requestId: widget.requestId),
+                    ),
                   ),
-                ),
-                const SizedBox(height: 10),
-                AppButton(
-                  text: 'Liên hệ đội trưởng cứu hộ',
-                  variant: AppButtonVariant.secondary,
-                  icon: Icons.phone,
-                  onPressed: () {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text('Chưa có thông tin liên hệ đội cứu hộ.'),
-                      ),
-                    );
-                  },
                 ),
               ] else if (isWaiting) ...[
                 AppButton(
@@ -506,6 +604,96 @@ class _C08RequestDetailWaitingScreenState
           Text(value, style: AppTypography.body),
         ],
       ),
+    );
+  }
+}
+
+class _FeedbackDialog extends StatefulWidget {
+  const _FeedbackDialog({required this.requestId, this.existing});
+  final String requestId;
+  final Json? existing;
+
+  @override
+  State<_FeedbackDialog> createState() => _FeedbackDialogState();
+}
+
+class _FeedbackDialogState extends State<_FeedbackDialog> {
+  late bool _confirmedReceived = widget.existing?['confirmedReceived'] != false;
+  late int? _rating = (widget.existing?['rating'] as num?)?.toInt();
+  late final TextEditingController _commentCtrl = TextEditingController(
+    text: (widget.existing?['comment'] ?? '').toString(),
+  );
+
+  @override
+  void dispose() {
+    _commentCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Xác nhận & Phản hồi kết quả'),
+      scrollable: true,
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Tôi xác nhận đã nhận được hỗ trợ'),
+            value: _confirmedReceived,
+            onChanged: (v) => setState(() => _confirmedReceived = v),
+          ),
+          const SizedBox(height: 8),
+          const Text('Đánh giá mức độ hài lòng (tùy chọn):'),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 4,
+            children: [
+              for (var star = 1; star <= 5; star++)
+                IconButton(
+                  icon: Icon(
+                    (_rating ?? 0) >= star ? Icons.star : Icons.star_border,
+                    color: AppColors.warning,
+                  ),
+                  onPressed: () => setState(() => _rating = star),
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _commentCtrl,
+            maxLength: 1000,
+            maxLines: 3,
+            decoration: const InputDecoration(
+              labelText: 'Nhận xét của bạn (tùy chọn)',
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context, false),
+          child: const Text('Quay lại'),
+        ),
+        FilledButton(
+          onPressed: () async {
+            try {
+              await reliefRepository.submitFeedback(
+                widget.requestId,
+                confirmedReceived: _confirmedReceived,
+                rating: _rating,
+                comment: _commentCtrl.text,
+              );
+              if (context.mounted) Navigator.pop(context, true);
+            } catch (e) {
+              if (context.mounted) showFailure(context, e);
+            }
+          },
+          child: const Text('Gửi phản hồi'),
+        ),
+      ],
     );
   }
 }

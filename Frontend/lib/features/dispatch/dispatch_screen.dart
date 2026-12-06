@@ -1,15 +1,21 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../core/data/api_client.dart';
 import '../../core/data/relief_repository.dart';
 import '../../core/data/request_draft.dart';
+import '../../core/data/request_presentation.dart';
+import '../../core/widgets/evidence_preview.dart';
 import '../../core/widgets/notices_dialog.dart';
 import '../citizen/screens/c02_request_wizard_step1_screen.dart';
 import '../citizen/screens/c08_request_detail_waiting_screen.dart';
+import '../citizen/screens/c10_track_rescue_screen.dart';
+import '../rescue/screens/r13_rescue_navigation_route_screen.dart';
 
 const statuses = {
   'waiting': 'Chờ tiếp nhận',
@@ -32,6 +38,7 @@ class DispatchScreen extends StatefulWidget {
 class _DispatchScreenState extends State<DispatchScreen> {
   final search = TextEditingController();
   final items = <Json>[];
+  late String _currentMode = widget.mode;
   String? cursor, error, status, type, urgency;
   String appliedSearch = '';
   Position? position;
@@ -40,9 +47,11 @@ class _DispatchScreenState extends State<DispatchScreen> {
   int generation = 0;
   Timer? timer;
 
-  bool get waiting => widget.mode == 'waiting';
-  bool get admin => widget.mode == 'admin';
-  bool get citizen => widget.mode == 'mine';
+  bool get waiting => _currentMode == 'waiting';
+  bool get admin => _currentMode == 'admin';
+  bool get citizen => _currentMode == 'mine';
+  bool get isRescueAssignedOrHistory =>
+      _currentMode == 'assigned' || _currentMode == 'history';
 
   @override
   void initState() {
@@ -75,7 +84,7 @@ class _DispatchScreenState extends State<DispatchScreen> {
       });
     }
     final params = <String, String>{
-      'mode': widget.mode,
+      'mode': _currentMode,
       if (more) 'before': cursor!,
       if (admin && appliedSearch.isNotEmpty) 'search': appliedSearch,
       if (status != null) 'status': status!,
@@ -164,7 +173,7 @@ class _DispatchScreenState extends State<DispatchScreen> {
       MaterialPageRoute<void>(
         builder: (_) => DispatchDetail(
           item: item,
-          mode: widget.mode,
+          mode: _currentMode,
           onConflict: () => unawaited(load()),
         ),
       ),
@@ -183,9 +192,18 @@ class _DispatchScreenState extends State<DispatchScreen> {
     isExpanded: true,
     decoration: InputDecoration(labelText: label),
     items: [
-      const DropdownMenuItem(value: '', child: Text('Tất cả')),
+      const DropdownMenuItem(
+        value: '',
+        child: Text('Tất cả', overflow: TextOverflow.ellipsis),
+      ),
       for (final option in values)
-        DropdownMenuItem(value: option, child: Text(labels[option] ?? option)),
+        DropdownMenuItem(
+          value: option,
+          child: Text(
+            labels[option] ?? option,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
     ],
     onChanged: (value) {
       setState(() => change(value == '' ? null : value));
@@ -195,18 +213,25 @@ class _DispatchScreenState extends State<DispatchScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final title = switch (widget.mode) {
+    final title = switch (_currentMode) {
       'mine' => 'Yêu cầu của tôi',
       'admin' => 'Điều phối yêu cầu',
       'waiting' => 'Nhiệm vụ chờ nhận',
+      'history' => 'Lịch sử nhiệm vụ',
       _ => 'Nhiệm vụ đã nhận',
     };
+    final activeTypes = reliefRepository.reliefTypes;
+    final activeUrgencies = reliefRepository.urgencyLevels;
+    final safeType = type != null && activeTypes.contains(type) ? type : null;
+    final safeUrgency = urgency != null && activeUrgencies.contains(urgency)
+        ? urgency
+        : null;
     return Scaffold(
       appBar: AppBar(
         title: Text(title),
         automaticallyImplyLeading: citizen,
         actions: [
-          if (citizen || admin)
+          if (citizen || admin || isRescueAssignedOrHistory)
             IconButton(
               tooltip: 'Thông báo',
               onPressed: () => showNotices(context),
@@ -229,6 +254,35 @@ class _DispatchScreenState extends State<DispatchScreen> {
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
+            if (isRescueAssignedOrHistory) ...[
+              SegmentedButton<String>(
+                segments: const [
+                  ButtonSegment<String>(
+                    value: 'assigned',
+                    icon: Icon(Icons.local_shipping_outlined),
+                    label: Text('Đang xử lý'),
+                  ),
+                  ButtonSegment<String>(
+                    value: 'history',
+                    icon: Icon(Icons.history),
+                    label: Text('Lịch sử đã xong'),
+                  ),
+                ],
+                selected: {_currentMode},
+                onSelectionChanged: (selection) {
+                  final next = selection.first;
+                  if (next != _currentMode) {
+                    setState(() {
+                      _currentMode = next;
+                      cursor = null;
+                      items.clear();
+                    });
+                    unawaited(load());
+                  }
+                },
+              ),
+              const SizedBox(height: 12),
+            ],
             if (citizen) ...[
               FilledButton.icon(
                 onPressed: () async {
@@ -245,7 +299,7 @@ class _DispatchScreenState extends State<DispatchScreen> {
               const SizedBox(height: 12),
               const Text('Lịch sử yêu cầu đã gửi'),
             ],
-            if (admin)
+            if (admin) ...[
               TextField(
                 controller: search,
                 textInputAction: TextInputAction.search,
@@ -259,7 +313,9 @@ class _DispatchScreenState extends State<DispatchScreen> {
                 ),
                 onSubmitted: (_) => applySearch(),
               ),
-            if (admin || citizen)
+              const SizedBox(height: 12),
+            ],
+            if (admin || citizen) ...[
               filter(
                 'Trạng thái',
                 status,
@@ -267,20 +323,24 @@ class _DispatchScreenState extends State<DispatchScreen> {
                 (value) => status = value,
                 labels: statuses,
               ),
+              const SizedBox(height: 12),
+            ],
             if (waiting) ...[
-              filter('Loại hỗ trợ', type, [
-                'Sơ tán',
-                'Thực phẩm',
-                'Nước uống',
-                'Thuốc men',
-                'Cứu hộ',
-              ], (value) => type = value),
-              filter('Mức khẩn cấp', urgency, [
-                'Khẩn cấp',
-                'Cao',
-                'Trung bình',
-              ], (value) => urgency = value),
-              if (position != null)
+              filter(
+                'Loại hỗ trợ',
+                safeType,
+                activeTypes,
+                (value) => type = value,
+              ),
+              const SizedBox(height: 12),
+              filter(
+                'Mức khẩn cấp',
+                safeUrgency,
+                activeUrgencies,
+                (value) => urgency = value,
+              ),
+              const SizedBox(height: 12),
+              if (position != null) ...[
                 filter('Phạm vi (km)', radius?.toInt().toString(), [
                   '1',
                   '3',
@@ -289,6 +349,8 @@ class _DispatchScreenState extends State<DispatchScreen> {
                   '20',
                   '50',
                 ], (value) => radius = double.tryParse(value ?? '')),
+                const SizedBox(height: 12),
+              ],
               OutlinedButton.icon(
                 onPressed: locating ? null : locate,
                 icon: const Icon(Icons.my_location),
@@ -300,14 +362,26 @@ class _DispatchScreenState extends State<DispatchScreen> {
                       : 'Cập nhật vị trí đội',
                 ),
               ),
+              const SizedBox(height: 12),
             ],
             if (loading) const LinearProgressIndicator(),
             if (error != null)
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 12),
-                child: Text(
-                  error!,
-                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      error!,
+                      style: TextStyle(color: Theme.of(context).colorScheme.error),
+                    ),
+                    const SizedBox(height: 6),
+                    TextButton.icon(
+                      onPressed: loading ? null : () => load(),
+                      icon: const Icon(Icons.refresh),
+                      label: const Text('Thử lại'),
+                    ),
+                  ],
                 ),
               ),
             if (!loading && error == null && items.isEmpty)
@@ -330,7 +404,12 @@ class _DispatchScreenState extends State<DispatchScreen> {
                       if (!waiting)
                         Text(statuses[item['status']] ?? 'Chưa rõ trạng thái'),
                       if (item['linked'] == true)
-                        const Text('Theo dõi qua đơn chính'),
+                        const Text('Theo dõi qua yêu cầu chính'),
+                      if (item['completedAt'] != null)
+                        Text(
+                          'Hoàn thành: ${formatTimestamp(item['completedAt']?.toString())}'
+                          '${item['peopleReached'] != null ? ' • Đã tiếp cận: ${item['peopleReached']} người' : ''}',
+                        ),
                       if (item['region'] case final String region
                           when region.isNotEmpty)
                         Text(region),
@@ -412,6 +491,16 @@ class _DispatchDetailState extends State<DispatchDetail> {
         });
       }
     } catch (exception) {
+      if (exception is ApiFailure && exception.retryable) {
+        final offlineCopy = await reliefRepository.cachedRescueTask(id);
+        if (offlineCopy != null && mounted) {
+          setState(() {
+            current = {...offlineCopy, 'cached': true};
+            error = 'Đang xem bản lưu ngoại tuyến (dữ liệu liên hệ tự động xóa sau 24 giờ).';
+          });
+          return;
+        }
+      }
       if (mounted) {
         setState(() {
           current = null;
@@ -458,24 +547,52 @@ class _DispatchDetailState extends State<DispatchDetail> {
     setState(() => busy = true);
     try {
       final command = pending!['command'] as Json;
-      final response = await reliefRepository.api.json(
-        'POST',
-        '/dispatch/$id/actions',
-        body: pending,
-      );
+      final isRescueQueueable = !admin &&
+          !citizen &&
+          (command['action'] == 'progress' ||
+              command['action'] == 'return' ||
+              command['action'] == 'complete');
+      final Json response;
+      if (isRescueQueueable) {
+        final rev = (pending!['revision'] as num?)?.toInt() ?? 1;
+        response = await reliefRepository.queueRescueAction(id, rev, command);
+      } else {
+        response = await reliefRepository.api.json(
+          'POST',
+          '/dispatch/$id/actions',
+          body: pending,
+        );
+      }
       if (!mounted) return;
       setState(() => pending = null);
+      if (response['queued'] == true) {
+        message(
+          context,
+          'Đang ngoại tuyến: đã lưu tạm để tự gửi khi có mạng.',
+        );
+        if (command['action'] == 'return' || command['action'] == 'complete') {
+          Navigator.pop(context);
+        }
+        return;
+      }
       if (command['action'] == 'claim') {
         await read();
         if (mounted && current != null) {
           message(
             context,
-            'Đã xác nhận độc quyền cho đội ${response['teamName']}.',
+            'Đã tiếp nhận nhiệm vụ cho đội ${response['teamName']}.',
           );
         }
       } else if (command['action'] == 'return') {
-        message(context, 'Đã trả nhiệm vụ về chờ.');
+        await reliefRepository.removeRescueTaskPii(id);
+        if (!mounted) return;
+        message(context, 'Đã trả nhiệm vụ về chờ và xóa thông tin liên hệ trên máy.');
         Navigator.pop(context);
+      } else if (command['action'] == 'complete') {
+        await reliefRepository.removeRescueTaskPii(id);
+        if (!mounted) return;
+        await read();
+        if (mounted) message(context, 'Đã hoàn thành nhiệm vụ cứu trợ.');
       } else {
         await read();
         if (mounted) message(context, 'Đã cập nhật nhiệm vụ.');
@@ -546,11 +663,30 @@ class _DispatchDetailState extends State<DispatchDetail> {
   Future<void> withReason(String action, [Json fields = const {}]) async {
     final result = await showDialog<Json>(
       context: context,
-      builder: (_) => _ReasonForm(link: action == 'link'),
+      builder: (_) => _ReasonForm(
+        link: action == 'link',
+        isReturn: action == 'return',
+      ),
     );
     if (result != null && mounted) {
       await send({'action': action, ...fields, ...result});
     }
+  }
+
+  Future<void> _completeTask() async {
+    final result = await showDialog<Json>(
+      context: context,
+      builder: (_) => _CompleteTaskDialog(
+        defaultPeople: ((current ?? widget.item)['people'] as num?)?.toInt(),
+      ),
+    );
+    if (result == null || !mounted) return;
+    pending = {
+      'operationId': const Uuid().v4(),
+      'revision': (current ?? widget.item)['revision'],
+      'command': {'action': 'complete', ...result},
+    };
+    await submit();
   }
 
   @override
@@ -586,7 +722,7 @@ class _DispatchDetailState extends State<DispatchDetail> {
               Text('Đội phụ trách: ${item['teamName']}'),
             if (item['linked'] == true)
               const Text(
-                'Đây là yêu cầu liên kết. Trạng thái lấy từ đơn chính.',
+                'Đây là yêu cầu liên kết. Trạng thái lấy từ yêu cầu chính.',
               ),
             if (error != null) Text(error!),
             if (busy) const LinearProgressIndicator(),
@@ -608,8 +744,9 @@ class _DispatchDetailState extends State<DispatchDetail> {
                 child: const Text('Nhận nhiệm vụ'),
               ),
             if (current != null && !admin && !citizen && active) ...[
-              if (status == 'accepted' || status == 'travelling')
+              if (status == 'accepted' || status == 'travelling') ...[
                 FilledButton(
+                  style: dispatchPrimary,
                   onPressed: enabled
                       ? () => send({
                           'action': 'progress',
@@ -619,13 +756,41 @@ class _DispatchDetailState extends State<DispatchDetail> {
                         })
                       : null,
                   child: Text(
-                    status == 'accepted' ? 'Đang di chuyển' : 'Đã đến nơi',
+                    status == 'accepted' ? 'Đang di chuyển' : 'Xác nhận đã đến nơi',
                   ),
                 ),
+                const SizedBox(height: 8),
+              ] else if (status == 'arrived') ...[
+                FilledButton.icon(
+                  style: dispatchPrimary,
+                  onPressed: enabled ? _completeTask : null,
+                  icon: const Icon(Icons.check_circle_outline),
+                  label: const Text('Hoàn thành nhiệm vụ'),
+                ),
+                const SizedBox(height: 8),
+              ],
+              OutlinedButton(
+                onPressed: () {
+                  final loc = current?['location'] as Json?;
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => R13RescueNavigationRouteScreen(
+                        taskId: id,
+                        address: (data['address'] ?? '').toString(),
+                        targetLat: (loc?['latitude'] as num?)?.toDouble(),
+                        targetLon: (loc?['longitude'] as num?)?.toDouble(),
+                      ),
+                    ),
+                  );
+                },
+                child: const Text('Xem bản đồ & Dẫn đường'),
+              ),
+              const SizedBox(height: 8),
               OutlinedButton(
                 onPressed: enabled ? () => withReason('return') : null,
                 child: const Text('Trả nhiệm vụ về chờ'),
               ),
+              const SizedBox(height: 8),
             ],
             if (admin &&
                 current != null &&
@@ -636,13 +801,72 @@ class _DispatchDetailState extends State<DispatchDetail> {
                 onPressed: enabled ? assign : null,
                 child: Text(status == 'waiting' ? 'Phân công' : 'Chuyển đội'),
               ),
-              if (status == 'waiting')
+              const SizedBox(height: 8),
+              if (status == 'waiting') ...[
                 OutlinedButton(
                   onPressed: enabled ? () => withReason('link') : null,
-                  child: const Text('Liên kết với đơn chính'),
+                  child: const Text('Liên kết với yêu cầu chính'),
                 ),
+                const SizedBox(height: 8),
+              ],
             ],
-            if ((citizen || admin) && current != null)
+            if (current?['outcome'] != null ||
+                (current?['completionEvidence'] as List?)?.isNotEmpty == true ||
+                current?['feedback'] != null) ...[
+              const Divider(height: 24),
+              Text(
+                'Kết quả cứu trợ & Bằng chứng',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+              const SizedBox(height: 8),
+              if (current?['outcome'] case final Json outcome) ...[
+                if (outcome['completedAt'] != null)
+                  Text(
+                    'Thời gian hoàn thành: ${formatTimestamp(outcome['completedAt']?.toString(), seconds: true)}',
+                  ),
+                if (outcome['peopleReached'] != null)
+                  Text('Số người đã tiếp cận: ${outcome['peopleReached']} người'),
+                if ((outcome['deliveredItems'] as List? ?? []).isNotEmpty)
+                  Text(
+                    'Hàng đã giao: ${(outcome['deliveredItems'] as List).map((d) => '${d['type']} (${d['quantity']} ${d['unit'] ?? 'phần'})').join(', ')}',
+                  ),
+                if ((outcome['notes'] ?? '').toString().isNotEmpty)
+                  Text('Ghi chú: ${outcome['notes']}'),
+              ],
+              if (current?['completionEvidence'] case final List compEv
+                  when compEv.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final ev in compEv)
+                      Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          RemoteEvidencePreview(id: ev['id'].toString()),
+                          if (ev['capturedAt'] != null)
+                            Text(
+                              formatTimestamp(ev['capturedAt']?.toString()),
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                        ],
+                      ),
+                  ],
+                ),
+              ],
+              if (current?['feedback'] case final Json fb) ...[
+                const SizedBox(height: 8),
+                Text(
+                  'Phản hồi của người dân: ${fb['confirmedReceived'] == true ? 'Đã nhận hỗ trợ' : 'Chưa xác nhận'}${fb['rating'] != null ? ' • ${fb['rating']}/5 sao' : ''}',
+                ),
+                if ((fb['comment'] ?? '').toString().isNotEmpty)
+                  Text('Nhận xét: ${fb['comment']}'),
+              ],
+              const Divider(height: 24),
+            ],
+            if ((citizen || admin) && current != null) ...[
               OutlinedButton(
                 onPressed: () => Navigator.of(context).push(
                   MaterialPageRoute<void>(
@@ -654,6 +878,16 @@ class _DispatchDetailState extends State<DispatchDetail> {
                   admin ? 'Hồ sơ xác minh' : 'Nội dung và ảnh đã gửi',
                 ),
               ),
+              if (citizen)
+                OutlinedButton(
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => C10TrackRescueScreen(requestId: id),
+                    ),
+                  ),
+                  child: const Text('Theo dõi trên bản đồ'),
+                ),
+            ],
             if (pending != null && !busy)
               FilledButton(
                 onPressed: submit,
@@ -687,10 +921,9 @@ const eventLabels = {
   'dispatch.transferred': 'Đã chuyển đội',
   'dispatch.returned': 'Đã trả về chờ',
   'dispatch.travelling': 'Đang di chuyển',
-  'dispatch.arrived': 'Đã đến nơi',
-  'dispatch.linked': 'Đã liên kết đơn',
-  'dispatch.partial': 'Đã hỗ trợ một phần',
-  'dispatch.completed': 'Đã hoàn thành',
+  'dispatch.arrived': 'Đội cứu hộ đã đến nơi',
+  'dispatch.linked': 'Đã liên kết yêu cầu',
+  'dispatch.completed': 'Đã hoàn thành nhiệm vụ',
 };
 
 final dispatchPrimary = FilledButton.styleFrom(minimumSize: const Size(48, 48));
@@ -698,14 +931,307 @@ final dispatchOutline = OutlinedButton.styleFrom(
   minimumSize: const Size(48, 48),
 );
 
+class _CompleteTaskDialog extends StatefulWidget {
+  const _CompleteTaskDialog({this.defaultPeople});
+  final int? defaultPeople;
+
+  @override
+  State<_CompleteTaskDialog> createState() => _CompleteTaskDialogState();
+}
+
+class _CompleteTaskDialogState extends State<_CompleteTaskDialog> {
+  final _peopleCtrl = TextEditingController();
+  final _notesCtrl = TextEditingController();
+  final _qtyCtrl = TextEditingController();
+  final _unitCtrl = TextEditingController(text: 'phần');
+  final List<Json> _delivered = [];
+  final List<String> _evidenceIds = [];
+  final _picker = ImagePicker();
+  String? _selectedType;
+  bool _uploadingPhoto = false;
+  bool _showDetails = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.defaultPeople != null) {
+      _peopleCtrl.text = '${widget.defaultPeople}';
+    }
+    if (reliefRepository.reliefTypes.isNotEmpty) {
+      _selectedType = reliefRepository.reliefTypes.first;
+    }
+  }
+
+  @override
+  void dispose() {
+    _peopleCtrl.dispose();
+    _notesCtrl.dispose();
+    _qtyCtrl.dispose();
+    _unitCtrl.dispose();
+    super.dispose();
+  }
+
+  void _addDeliveredItem() {
+    final qty = double.tryParse(_qtyCtrl.text.trim());
+    if (_selectedType == null || qty == null || !qty.isFinite || qty <= 0 || qty > 100000) {
+      message(context, 'Nhập số lượng hàng cứu trợ từ lớn hơn 0 đến 100000.');
+      return;
+    }
+    final unit = _unitCtrl.text.trim().isEmpty ? 'phần' : _unitCtrl.text.trim();
+    setState(() {
+      final idx = _delivered.indexWhere(
+        (e) =>
+            e['type'].toString().trim().toLowerCase() ==
+            _selectedType!.trim().toLowerCase(),
+      );
+      if (idx >= 0) {
+        final nextQty = ((_delivered[idx]['quantity'] as num).toDouble() + qty)
+            .clamp(0.0, 100000.0);
+        _delivered[idx] = {
+          'type': _selectedType!,
+          'quantity': nextQty,
+          'unit': unit,
+        };
+      } else if (_delivered.length >= 20) {
+        message(context, 'Tối đa 20 loại hàng cứu trợ cho mỗi lần hoàn thành.');
+      } else {
+        _delivered.add({
+          'type': _selectedType!,
+          'quantity': qty,
+          'unit': unit,
+        });
+      }
+      _qtyCtrl.clear();
+    });
+  }
+
+  Future<void> _pickPhoto(ImageSource source) async {
+    if (_uploadingPhoto || _evidenceIds.length >= 3) return;
+    setState(() => _uploadingPhoto = true);
+    try {
+      final file = await _picker.pickImage(
+        source: source,
+        maxWidth: 1280,
+        maxHeight: 1280,
+        imageQuality: 80,
+      );
+      if (file == null) return;
+      final Uint8List bytes = await file.readAsBytes();
+      double? lat;
+      double? lon;
+      try {
+        final perm = await Geolocator.checkPermission();
+        if (perm == LocationPermission.always ||
+            perm == LocationPermission.whileInUse) {
+          final pos = await Geolocator.getCurrentPosition(
+            locationSettings: const LocationSettings(
+              timeLimit: Duration(seconds: 6),
+            ),
+          );
+          lat = pos.latitude;
+          lon = pos.longitude;
+        }
+      } catch (_) {}
+      final uploaded = await reliefRepository.uploadCompletionEvidence(
+        bytes,
+        capturedAt: DateTime.now().toUtc(),
+        latitude: lat,
+        longitude: lon,
+      );
+      if (!mounted) return;
+      setState(() {
+        _evidenceIds.add(uploaded['id'].toString());
+      });
+    } catch (e) {
+      if (mounted) message(context, e.toString());
+    } finally {
+      if (mounted) setState(() => _uploadingPhoto = false);
+    }
+  }
+
+  void _submit({required bool minimal}) {
+    if (minimal) {
+      Navigator.pop(context, <String, dynamic>{});
+      return;
+    }
+    final payload = <String, dynamic>{};
+    final peopleText = _peopleCtrl.text.trim();
+    if (peopleText.isNotEmpty) {
+      final parsed = int.tryParse(peopleText);
+      if (parsed == null || parsed < 0 || parsed > 5000) {
+        message(context, 'Số người đã tiếp cận phải từ 0 đến 5000.');
+        return;
+      }
+      payload['peopleReached'] = parsed;
+    }
+    if (_delivered.isNotEmpty) {
+      payload['deliveredItems'] = _delivered;
+    }
+    if (_evidenceIds.isNotEmpty) {
+      payload['evidenceIds'] = _evidenceIds;
+    }
+    final notes = _notesCtrl.text.trim();
+    if (notes.isNotEmpty) {
+      payload['notes'] = notes;
+    }
+    Navigator.pop(context, payload);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final catalogTypes = reliefRepository.reliefTypes;
+    return AlertDialog(
+      title: const Text('Hoàn thành nhiệm vụ'),
+      scrollable: true,
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Text(
+            'Bạn có thể bấm "Hoàn thành ngay" để xác nhận nhanh, hoặc ghi thêm kết quả thực tế nếu cần.',
+          ),
+          const SizedBox(height: 12),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Ghi kết quả & ảnh sau cứu trợ (tùy chọn)'),
+            value: _showDetails,
+            onChanged: (v) => setState(() => _showDetails = v),
+          ),
+          if (_showDetails) ...[
+            const SizedBox(height: 8),
+            TextField(
+              controller: _peopleCtrl,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(
+                labelText: 'Số người đã tiếp cận thực tế',
+              ),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              'Hàng cứu trợ đã cung cấp',
+              style: Theme.of(context).textTheme.titleSmall,
+            ),
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                Expanded(
+                  flex: 2,
+                  child: DropdownButtonFormField<String>(
+                    initialValue: catalogTypes.contains(_selectedType)
+                        ? _selectedType
+                        : (catalogTypes.isNotEmpty ? catalogTypes.first : null),
+                    isExpanded: true,
+                    decoration: const InputDecoration(labelText: 'Loại hàng'),
+                    items: [
+                      for (final t in catalogTypes)
+                        DropdownMenuItem(
+                          value: t,
+                          child: Text(t, overflow: TextOverflow.ellipsis),
+                        ),
+                    ],
+                    onChanged: (v) => setState(() => _selectedType = v),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: TextField(
+                    controller: _qtyCtrl,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(labelText: 'Số lượng'),
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Thêm hàng đã giao',
+                  onPressed: _addDeliveredItem,
+                  icon: const Icon(Icons.add_circle_outline),
+                ),
+              ],
+            ),
+            if (_delivered.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (var i = 0; i < _delivered.length; i++)
+                    InputChip(
+                      label: Text(
+                        '${_delivered[i]['type']}: ${_delivered[i]['quantity']} ${_delivered[i]['unit']}',
+                      ),
+                      onDeleted: () => setState(() => _delivered.removeAt(i)),
+                    ),
+                ],
+              ),
+            ],
+            const SizedBox(height: 12),
+            Text(
+              'Ảnh sau cứu trợ (${_evidenceIds.length}/3)',
+              style: Theme.of(context).textTheme.titleSmall,
+            ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 8,
+              children: [
+                OutlinedButton.icon(
+                  onPressed: _uploadingPhoto || _evidenceIds.length >= 3
+                      ? null
+                      : () => _pickPhoto(ImageSource.camera),
+                  icon: const Icon(Icons.camera_alt_outlined),
+                  label: const Text('Chụp ảnh'),
+                ),
+                OutlinedButton.icon(
+                  onPressed: _uploadingPhoto || _evidenceIds.length >= 3
+                      ? null
+                      : () => _pickPhoto(ImageSource.gallery),
+                  icon: const Icon(Icons.photo_library_outlined),
+                  label: const Text('Thư viện'),
+                ),
+              ],
+            ),
+            if (_uploadingPhoto) const LinearProgressIndicator(),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _notesCtrl,
+              maxLength: 2000,
+              maxLines: 3,
+              decoration: const InputDecoration(
+                labelText: 'Ghi chú kết quả thực tế',
+              ),
+            ),
+          ],
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Quay lại'),
+        ),
+        FilledButton(
+          onPressed: _uploadingPhoto
+              ? null
+              : () => _submit(minimal: !_showDetails),
+          child: Text(_showDetails ? 'Lưu kết quả & Hoàn thành' : 'Hoàn thành ngay'),
+        ),
+      ],
+    );
+  }
+}
+
 class _ReasonForm extends StatefulWidget {
-  const _ReasonForm({required this.link});
+  const _ReasonForm({required this.link, this.isReturn = false});
   final bool link;
+  final bool isReturn;
   @override
   State<_ReasonForm> createState() => _ReasonFormState();
 }
 
 class _ReasonFormState extends State<_ReasonForm> {
+  static const _quickReturnReasons = [
+    'Không thể tiếp cận do ngập sâu / sạt lở',
+    'Người dân đã di chuyển đến nơi an toàn',
+    'Thiếu phương tiện chuyên dụng',
+  ];
+
   final reason = TextEditingController(), primary = TextEditingController();
   @override
   void dispose() {
@@ -716,17 +1242,42 @@ class _ReasonFormState extends State<_ReasonForm> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: Text(widget.link ? 'Liên kết yêu cầu trùng' : 'Ghi lý do'),
+    title: Text(
+      widget.link
+          ? 'Liên kết yêu cầu trùng'
+          : widget.isReturn
+          ? 'Lý do trả nhiệm vụ về chờ'
+          : 'Ghi lý do',
+    ),
     scrollable: true,
     content: Column(
       mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (widget.link)
+        if (widget.link) ...[
           TextField(
             controller: primary,
-            decoration: const InputDecoration(labelText: 'Mã đơn chính'),
+            decoration: const InputDecoration(labelText: 'Mã yêu cầu chính'),
             onChanged: (_) => setState(() {}),
           ),
+          const SizedBox(height: 12),
+        ],
+        if (widget.isReturn) ...[
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final preset in _quickReturnReasons)
+                ActionChip(
+                  label: Text(preset),
+                  onPressed: () => setState(() {
+                    reason.text = preset;
+                  }),
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
+        ],
         TextField(
           controller: reason,
           maxLength: 2000,

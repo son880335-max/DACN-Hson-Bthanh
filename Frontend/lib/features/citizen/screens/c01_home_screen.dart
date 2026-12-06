@@ -151,7 +151,7 @@ class C01HomeScreen extends StatelessWidget {
                                 ),
                                 const SizedBox(height: 4),
                                 Text(
-                                  'Bạn có thể soạn và lưu nháp. Khi gửi, hãy kiểm tra yêu cầu đã được tiếp nhận. Gửi qua SMS hiện chưa khả dụng.',
+                                  'Bạn có thể soạn và lưu nháp, hoặc gửi yêu cầu qua tin nhắn SMS không cần Internet theo cú pháp hướng dẫn.',
                                   style: AppTypography.secondary.copyWith(
                                     color: const Color(0xFF92400E),
                                   ),
@@ -169,7 +169,7 @@ class C01HomeScreen extends StatelessWidget {
                         runSpacing: 8,
                         children: [
                           Text(
-                            'Chưa được xác nhận khi mất kết nối',
+                            'Hoạt động cả khi mất 3G/4G',
                             style: AppTypography.secondary.copyWith(
                               fontSize: 13,
                               fontStyle: FontStyle.italic,
@@ -184,7 +184,7 @@ class C01HomeScreen extends StatelessWidget {
                               );
                             },
                             icon: const Icon(Icons.sms, size: 18),
-                            label: const Text('Xem cách gửi SMS'),
+                            label: const Text('Gửi SMS cứu trợ'),
                             style: OutlinedButton.styleFrom(
                               foregroundColor: AppColors.warning,
                               side: const BorderSide(color: AppColors.warning),

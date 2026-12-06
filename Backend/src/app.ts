@@ -7,36 +7,54 @@ import helmet from '@fastify/helmet';
 import multipart from '@fastify/multipart';
 import rateLimit from '@fastify/rate-limit';
 import { S3Client } from '@aws-sdk/client-s3';
-import { AuthService, requireRole } from './auth/auth.service.js';
-import { AutoVerifyPhoneVerifier, NotConfiguredPhoneVerifier, PhoneVerifier } from './auth/phone-verifier.js';
+import { AuthService, requireAdmin, requireRole } from './auth/auth.service.js';
+import { AutoVerifyPhoneVerifier, ConsoleOtpPhoneVerifier, NotConfiguredPhoneVerifier, PhoneVerifier } from './auth/phone-verifier.js';
+import { AdminAnalyticsService } from './admin/admin-analytics.service.js';
+import { CatalogsService } from './common/catalogs.js';
 import { AppConfig } from './common/config.js';
 import { Database } from './common/database.js';
 import { ApiError, ApiErrorFilter } from './common/errors.js';
 import { Operations } from './common/operations.js';
+import { BoundedRateMap } from './common/rate-limit-map.js';
 import { EvidenceService } from './evidence/evidence.service.js';
-import { LocalObjectStorage, ObjectStorage, S3ObjectStorage } from './evidence/storage.js';
+import { LocalObjectStorage, MAX_TEAM_DOCUMENT_BYTES, ObjectStorage, S3ObjectStorage } from './evidence/storage.js';
 import { RequestsService } from './requests/requests.service.js';
 import { dispatchController } from './dispatch/dispatch.controller.js';
-import { expectedRevision, reliefTypes, urgencyLevels } from './requests/schemas.js';
+import { adminListOfflineConflicts, adminResolveOfflineConflict } from './dispatch/offline-conflicts.js';
+import { expectedRevision } from './requests/schemas.js';
+import { vietnamProvinces } from './common/vietnam-regions.js';
+import { MapService } from './map/map.service.js';
+import { SmsService } from './sms/sms.service.js';
+import { TeamsService } from './teams/teams.service.js';
 
 const SERVICES = Symbol('services');
-interface Services { auth: AuthService; requests: RequestsService; evidence: EvidenceService; db: Database; }
+interface Services {
+  auth: AuthService;
+  requests: RequestsService;
+  evidence: EvidenceService;
+  teams: TeamsService;
+  map: MapService;
+  sms: SmsService;
+  catalogs: CatalogsService;
+  adminAnalytics: AdminAnalyticsService;
+  db: Database;
+}
 @Controller('api/v1')
 class ApiController {
   private activeUploads=0;
   constructor(@Inject(SERVICES) private readonly service: Services) {}
   @Post('auth/login') login(@Body() body: unknown, @Req() req: any) { return this.service.auth.login(body, req?.ip); }
-  @Get('auth/me') me(@Headers('authorization') token?: string) { return this.service.auth.authenticate(token); }
+  @Get('auth/me') me(@Headers('authorization') token?: string) { return this.service.auth.authenticate(token, { allowUnapprovedTeam: true }); }
   @Put('auth/me') async updateMe(@Headers('authorization') token: string, @Body() body: unknown) {
-    const actor = await this.service.auth.authenticate(token);
+    const actor = await this.service.auth.authenticate(token, { allowUnapprovedTeam: true });
     return this.service.auth.updateProfile(actor, body);
   }
   @Post('auth/consent') async consent(@Headers('authorization') token: string, @Body() body: unknown) {
-    const actor = await this.service.auth.authenticate(token);
+    const actor = await this.service.auth.authenticate(token, { allowUnapprovedTeam: true });
     return this.service.auth.recordConsent(actor, body);
   }
   @Delete('auth/session') async logout(@Headers('authorization') token: string) {
-    await this.service.auth.authenticate(token); await this.service.auth.logout(token); return { signedOut: true };
+    await this.service.auth.authenticate(token, { allowUnapprovedTeam: true }); await this.service.auth.logout(token); return { signedOut: true };
   }
   @Post('auth/register') register(@Body() body: unknown, @Req() req: any) {
     return this.service.auth.register(body, req?.ip);
@@ -46,17 +64,221 @@ class ApiController {
     @Body() body: unknown,
     @Req() req: any
   ) {
-    const actor = await this.service.auth.authenticate(token);
+    const actor = await this.service.auth.authenticate(token, { allowUnapprovedTeam: true });
     return this.service.auth.changePassword(actor, token, body, req?.ip);
   }
-  @Post('auth/verify') verificationUnavailable() {
-    throw new ApiError(503, 'SMS_PROVIDER_NOT_CONFIGURED', 'Chức năng này chưa bật ở bản demo.');
+  @Post('auth/verify') verifyOtp(@Body() body: unknown) {
+    return this.service.auth.verifyOtp(body);
   }
-  @Post('auth/recovery') recoveryUnavailable() {
-    throw new ApiError(503, 'SMS_PROVIDER_NOT_CONFIGURED', 'Chức năng này chưa bật ở bản demo.');
+  @Post('auth/otp/resend') resendOtp(@Body() body: unknown) {
+    return this.service.auth.resendOtp(body);
+  }
+  @Post('auth/recovery') requestRecovery(@Body() body: unknown, @Req() req: any) {
+    return this.service.auth.requestPasswordRecovery(body, req?.ip);
+  }
+  @Post('auth/recovery/confirm') confirmRecovery(@Body() body: unknown) {
+    return this.service.auth.confirmPasswordRecovery(body);
+  }
+  @Get('admin/settings/otp-limits') async getOtpLimits(@Headers('authorization') token: string) {
+    const actor = await this.service.auth.authenticate(token);
+    requireAdmin(actor, 'settings:manage');
+    return this.service.auth.getOtpLimits();
+  }
+  @Put('admin/settings/otp-limits') async updateOtpLimits(@Headers('authorization') token: string, @Body() body: unknown) {
+    const actor = await this.service.auth.authenticate(token);
+    return this.service.auth.updateOtpLimits(actor, body);
+  }
+  @Get('auth/notification-preferences') async getNotificationPreferences(@Headers('authorization') token: string) {
+    const actor = await this.service.auth.authenticate(token, { allowUnapprovedTeam: true });
+    return this.service.auth.getNotificationPreferences(actor);
+  }
+  @Put('auth/notification-preferences') async updateNotificationPreferences(@Headers('authorization') token: string, @Body() body: unknown) {
+    const actor = await this.service.auth.authenticate(token, { allowUnapprovedTeam: true });
+    return this.service.auth.updateNotificationPreferences(actor, body);
   }
   @Get('catalogs') async catalogs(@Headers('authorization') token: string) {
-    await this.service.auth.authenticate(token); return { reliefTypes, urgencyLevels };
+    await this.service.auth.authenticate(token, { allowUnapprovedTeam: true });
+    const dynamicCatalogs = await this.service.catalogs.getCatalogs();
+    return { ...dynamicCatalogs, provinces: vietnamProvinces };
+  }
+  @Put('admin/catalogs') async updateCatalogs(@Headers('authorization') token: string, @Body() body: unknown) {
+    const actor = await this.service.auth.authenticate(token);
+    return this.service.catalogs.updateCatalogs(actor, body);
+  }
+  @Get('map/overview') async mapOverview(@Headers('authorization') token: string, @Query() query: unknown) {
+    const actor = await this.service.auth.authenticate(token, { allowUnapprovedTeam: true });
+    return this.service.map.overview(actor, query);
+  }
+  @Get('map/waiting-tasks') async mapWaitingTasks(@Headers('authorization') token: string) {
+    const actor = await this.service.auth.authenticate(token);
+    return this.service.map.waitingTasksOnMap(actor);
+  }
+  @Get('map/hazards') async listHazards(@Headers('authorization') token: string, @Query('includeInactive') includeInactive?: string) {
+    const actor = await this.service.auth.authenticate(token, { allowUnapprovedTeam: true });
+    return this.service.map.listHazards(actor, includeInactive === '1');
+  }
+  @Post('map/hazards') async createHazard(@Headers('authorization') token: string, @Body() body: unknown) {
+    const actor = await this.service.auth.authenticate(token);
+    return this.service.map.createHazard(actor, body);
+  }
+  @Put('map/hazards/:id') async updateHazard(@Headers('authorization') token: string, @Param('id') id: string, @Body() body: unknown) {
+    const actor = await this.service.auth.authenticate(token);
+    return this.service.map.updateHazard(actor, id, body);
+  }
+  @Delete('map/hazards/:id') async deleteHazard(@Headers('authorization') token: string, @Param('id') id: string) {
+    const actor = await this.service.auth.authenticate(token);
+    return this.service.map.deactivateHazard(actor, id);
+  }
+  @Get('map/packs') async mapPacks(@Headers('authorization') token: string) {
+    await this.service.auth.authenticate(token, { allowUnapprovedTeam: true });
+    return this.service.map.listOfflinePacks();
+  }
+  @Get('sms/config') async smsConfig(@Headers('authorization') token: string) {
+    const actor = await this.service.auth.authenticate(token, { allowUnapprovedTeam: true });
+    return this.service.sms.getClientConfig(actor);
+  }
+  @Put('auth/sms-pin') async setSmsPin(@Headers('authorization') token: string, @Body() body: unknown) {
+    const actor = await this.service.auth.authenticate(token);
+    return this.service.sms.setSmsPin(actor, body);
+  }
+  @Post('webhooks/sms/inbound') smsInbound(@Body() body: unknown, @Headers('x-sms-webhook-secret') secret?: string) {
+    return this.service.sms.handleInboundWebhook(body, secret);
+  }
+  @Get('admin/sms/settings') async getSmsSettings(@Headers('authorization') token: string) {
+    const actor = await this.service.auth.authenticate(token);
+    return this.service.sms.adminGetSettings(actor);
+  }
+  @Put('admin/sms/settings') async updateSmsSettings(@Headers('authorization') token: string, @Body() body: unknown) {
+    const actor = await this.service.auth.authenticate(token);
+    return this.service.sms.adminUpdateSettings(actor, body);
+  }
+  @Get('admin/sms/queue') async listSmsQueue(@Headers('authorization') token: string, @Query('status') status?: string) {
+    const actor = await this.service.auth.authenticate(token);
+    return this.service.sms.listQueue(actor, status);
+  }
+  @Post('admin/sms/queue/:id/resolve') async resolveSmsQueue(@Headers('authorization') token: string, @Param('id') id: string, @Body() body: unknown) {
+    const actor = await this.service.auth.authenticate(token);
+    return this.service.sms.resolveQueueItem(actor, id, body);
+  }
+  @Post('teams/register') registerTeam(@Body() body: unknown) {
+    return this.service.teams.registerTeam(body);
+  }
+  @Get('teams/me') async myTeam(@Headers('authorization') token: string) {
+    const actor = await this.service.auth.authenticate(token, { allowUnapprovedTeam: true });
+    return this.service.teams.getMyTeam(actor);
+  }
+  @Put('teams/me') async updateMyTeam(@Headers('authorization') token: string, @Body() body: unknown) {
+    const actor = await this.service.auth.authenticate(token, { allowUnapprovedTeam: true });
+    return this.service.teams.updateMyTeam(actor, body);
+  }
+  @Post('teams/me/documents') async uploadTeamDocument(@Headers('authorization') token: string, @Req() request: any) {
+    const actor = await this.service.auth.authenticate(token, { allowUnapprovedTeam: true });
+    requireRole(actor, 'rescue');
+    let title: string | undefined;
+    let uploaded: Awaited<ReturnType<TeamsService['uploadDocument']>> | undefined;
+    for await (const part of request.parts({ limits: { fileSize: MAX_TEAM_DOCUMENT_BYTES, files: 1, fields: 1, fieldSize: 4096, parts: 2 } })) {
+      if (part.type === 'file') {
+        if (uploaded || part.fieldname !== 'document') {
+          part.file.resume();
+          throw new ApiError(422, 'INVALID_UPLOAD', 'Chỉ nhận một tệp minh chứng cho mỗi lần tải.');
+        }
+        uploaded = await this.service.teams.uploadDocument(
+          actor,
+          title ?? part.filename ?? 'Tài liệu minh chứng',
+          part.filename ?? 'document',
+          part.file
+        );
+        if (part.file.truncated) {
+          throw new ApiError(413, 'DOCUMENT_TOO_LARGE', 'Tệp minh chứng vượt quá giới hạn 50 MB.');
+        }
+      } else if (part.fieldname === 'title' && title === undefined) {
+        title = String(part.value);
+      } else {
+        throw new ApiError(422, 'INVALID_UPLOAD', 'Trường tải tài liệu không được hỗ trợ.');
+      }
+    }
+    if (!uploaded) throw new ApiError(422, 'INVALID_UPLOAD', 'Thiếu tệp minh chứng.');
+    return uploaded;
+  }
+  @Delete('teams/me/documents/:id') async deleteTeamDocument(@Headers('authorization') token: string, @Param('id') id: string) {
+    const actor = await this.service.auth.authenticate(token, { allowUnapprovedTeam: true });
+    return this.service.teams.deleteDocument(actor, id);
+  }
+  @Get('teams/documents/:id') async readTeamDocument(@Headers('authorization') token: string, @Param('id') id: string, @Res() response: any) {
+    const actor = await this.service.auth.authenticate(token, { allowUnapprovedTeam: true });
+    const doc = await this.service.teams.readDocument(actor, id);
+    response.header('Cache-Control', 'private, no-store');
+    const safeName = doc.originalName.replace(/["\r\n]/g, '_');
+    return response.type(doc.mimeType).header('Content-Disposition', `inline; filename="${safeName}"`).send(doc.bytes);
+  }
+  @Get('admin/teams') async adminListTeams(@Headers('authorization') token: string, @Query('status') status?: string) {
+    const actor = await this.service.auth.authenticate(token);
+    return this.service.teams.listTeams(actor, status);
+  }
+  @Get('admin/teams/:id') async adminGetTeam(@Headers('authorization') token: string, @Param('id') id: string) {
+    const actor = await this.service.auth.authenticate(token);
+    return this.service.teams.getTeamDetail(actor, id);
+  }
+  @Post('admin/teams/:id/review') async adminReviewTeam(@Headers('authorization') token: string, @Param('id') id: string, @Body() body: unknown) {
+    const actor = await this.service.auth.authenticate(token);
+    return this.service.teams.reviewTeam(actor, id, body);
+  }
+  @Get('admin/accounts') async adminListAccounts(@Headers('authorization') token: string, @Query('search') search?: string, @Query('role') role?: string) {
+    const actor = await this.service.auth.authenticate(token);
+    return this.service.teams.listAccounts(actor, search, role);
+  }
+  @Post('admin/accounts/:id/lock') async adminLockAccount(@Headers('authorization') token: string, @Param('id') id: string, @Body() body: unknown) {
+    const actor = await this.service.auth.authenticate(token);
+    return this.service.teams.setAccountLock(actor, id, true, body);
+  }
+  @Post('admin/accounts/:id/unlock') async adminUnlockAccount(@Headers('authorization') token: string, @Param('id') id: string, @Body() body: unknown) {
+    const actor = await this.service.auth.authenticate(token);
+    return this.service.teams.setAccountLock(actor, id, false, body);
+  }
+  @Put('admin/accounts/:id/permissions') async adminUpdatePermissions(@Headers('authorization') token: string, @Param('id') id: string, @Body() body: unknown) {
+    const actor = await this.service.auth.authenticate(token);
+    return this.service.teams.updateAccountPermissions(actor, id, body);
+  }
+  @Get('admin/dashboard') async adminDashboard(@Headers('authorization') token: string) {
+    const actor = await this.service.auth.authenticate(token);
+    return this.service.adminAnalytics.dashboard(actor);
+  }
+  @Get('admin/statistics') async adminStatistics(@Headers('authorization') token: string, @Query('days') days?: string) {
+    const actor = await this.service.auth.authenticate(token);
+    return this.service.adminAnalytics.statistics(actor, { days });
+  }
+  @Get('admin/reports/export') async adminExportReport(
+    @Headers('authorization') token: string,
+    @Query('format') format: string | undefined,
+    @Query('status') status: string | undefined,
+    @Query('days') days: string | undefined,
+    @Res() response: any,
+  ) {
+    const actor = await this.service.auth.authenticate(token);
+    const result = await this.service.adminAnalytics.exportReport(actor, { format, status, days });
+    response
+      .header('Cache-Control', 'private, no-store')
+      .header('Content-Disposition', `attachment; filename="${result.filename}"`);
+    if (result.format === 'csv') {
+      return response.type('text/csv; charset=utf-8').send(result.body);
+    }
+    return response.type('application/json; charset=utf-8').send(JSON.stringify(result.data, null, 2));
+  }
+  @Get('admin/audit') async adminAudit(
+    @Headers('authorization') token: string,
+    @Query('action') action?: string,
+    @Query('limit') limit?: string,
+  ) {
+    const actor = await this.service.auth.authenticate(token);
+    return this.service.adminAnalytics.unifiedAudit(actor, { action, limit });
+  }
+  @Get('admin/offline-conflicts') async adminOfflineConflicts(@Headers('authorization') token: string, @Query('status') status?: string) {
+    const actor = await this.service.auth.authenticate(token);
+    return adminListOfflineConflicts(this.service.db, actor, status);
+  }
+  @Post('admin/offline-conflicts/:id/resolve') async adminResolveConflict(@Headers('authorization') token: string, @Param('id') id: string, @Body() body: unknown) {
+    const actor = await this.service.auth.authenticate(token);
+    return adminResolveOfflineConflict(this.service.db, actor, id, body);
   }
   @Get('requests') async list(@Headers('authorization') token: string, @Query('before') before?: string) {
     return this.service.requests.list(await this.service.auth.authenticate(token), before);
@@ -87,21 +309,23 @@ class ApiController {
   @Post('requests/:id/reports') async report(@Headers('authorization') token: string, @Param('id') id: string, @Body() body: unknown) {
     return this.service.requests.report(await this.service.auth.authenticate(token), id, body);
   }
+  @Post('requests/:id/feedback') async feedback(@Headers('authorization') token: string, @Param('id') id: string, @Body() body: unknown) {
+    return this.service.requests.submitFeedback(await this.service.auth.authenticate(token), id, body);
+  }
   @Get('requests/:id/similar') async similar(@Headers('authorization') token: string, @Param('id') id: string) {
     return this.service.requests.similar(await this.service.auth.authenticate(token), id);
   }
   @Get('requests/:id/history') async history(@Headers('authorization') token: string,@Param('id') id: string,@Query('before') before?: string) {
     return this.service.requests.history(await this.service.auth.authenticate(token),id,before);
   }
-  @Get('notices') async notices(@Headers('authorization') token: string, @Query('before') before?: string) {
-    return this.service.requests.notices(await this.service.auth.authenticate(token), before);
+  @Get('notices') async notices(@Headers('authorization') token: string, @Query('before') before?: string, @Query('all') all?: string) {
+    return this.service.requests.notices(await this.service.auth.authenticate(token, { allowUnapprovedTeam: true }), before, all === '1');
   }
   @Put('notices/:id/read') async readNotice(@Headers('authorization') token: string, @Param('id') id: string) {
-    return this.service.requests.readNotice(await this.service.auth.authenticate(token), id);
+    return this.service.requests.readNotice(await this.service.auth.authenticate(token, { allowUnapprovedTeam: true }), id);
   }
   @Post('evidence') async upload(@Headers('authorization') token: string, @Req() request: any) {
     const actor = await this.service.auth.authenticate(token);
-    requireRole(actor,'citizen');
     if(this.activeUploads>=2)throw new ApiError(503,'IMAGE_PROCESSOR_BUSY','Hệ thống đang xử lý ảnh. Yêu cầu chính vẫn có thể gửi trước; ảnh sẽ được thử lại.');
     this.activeUploads++;
     try {
@@ -144,12 +368,17 @@ export async function createApp(config: AppConfig, db: Database, storage?: Objec
     if (config.NODE_ENV !== 'production' && config.DEMO_AUTO_VERIFY) {
       console.warn('DEMO_AUTO_VERIFY đang bật: số điện thoại KHÔNG được xác minh thật');
       verifier = new AutoVerifyPhoneVerifier(db);
+    } else if (config.NODE_ENV !== 'production' && config.OTP_SENDER_MODE === 'console') {
+      console.warn('OTP_SENDER_MODE=console đang bật: mã OTP được in ra console máy chủ (chỉ dùng phát triển)');
+      verifier = new ConsoleOtpPhoneVerifier();
     } else {
       verifier = new NotConfiguredPhoneVerifier();
     }
   }
   const auth = new AuthService(db, config, verifier);
-  const requests = new RequestsService(db, operations, config);
+  const catalogs = new CatalogsService(db);
+  const requests = new RequestsService(db, operations, config, catalogs);
+  const adminAnalytics = new AdminAnalyticsService(db);
   if (!storage) {
     if (process.env.STORAGE_BACKEND === 's3') {
       if (!process.env.S3_BUCKET || !process.env.AWS_REGION) throw new Error('S3_BUCKET and AWS_REGION are required');
@@ -162,7 +391,17 @@ export async function createApp(config: AppConfig, db: Database, storage?: Objec
       storage = new LocalObjectStorage(config.mediaDirectory);
     }
   }
-  const services: Services = { auth, requests, evidence: new EvidenceService(db, operations, requests, storage, config), db };
+  const services: Services = {
+    auth,
+    requests,
+    evidence: new EvidenceService(db, operations, requests, storage, config),
+    teams: new TeamsService(db, auth, storage, config),
+    map: new MapService(db, config),
+    sms: new SmsService(db, config),
+    catalogs,
+    adminAnalytics,
+    db,
+  };
   @Module({ controllers: [ApiController, HealthController, dispatchController(db, auth, operations)], providers: [{ provide: SERVICES, useValue: services }] })
   class AppModule {}
   const app = await NestFactory.create<NestFastifyApplication>(AppModule,
@@ -193,15 +432,15 @@ export async function createApp(config: AppConfig, db: Database, storage?: Objec
   await app.register(multipart, { limits: { fileSize: config.MAX_IMAGE_BYTES, files: 1, fields: 1, fieldSize: 8192, parts: 2 } });
   await app.register(rateLimit, { max: 180, timeWindow: '1 minute',
     errorResponseBuilder: () => ({ code: 'RATE_LIMITED', message: 'Có quá nhiều thao tác. Vui lòng thử lại sau.' }) });
-  const authRequests = new Map<string, { count: number; resetAt: number }>();
+  const authRequests = new BoundedRateMap();
   app.getHttpAdapter().getInstance().addHook('onRequest', async (request: any, response: any) => {
     response.header('Cache-Control', 'no-store');
     const pathname = request.url.split('?')[0];
-    if (pathname !== '/api/v1/auth/login' && pathname !== '/api/v1/auth/register') return;
+    if (pathname !== '/api/v1/auth/login' && pathname !== '/api/v1/auth/register' && pathname !== '/api/v1/teams/register') return;
     const now = Date.now();
-    for (const [key, value] of authRequests) if (value.resetAt <= now) authRequests.delete(key);
+    authRequests.prune(now);
     const entry = authRequests.get(request.ip) ?? { count: 0, resetAt: now + 60_000 };
-    entry.count++; authRequests.set(request.ip, entry);
+    entry.count++; authRequests.set(request.ip, entry, now);
     if (entry.count > config.LOGIN_ATTEMPTS_PER_MINUTE) {
       return response.code(429).header('Retry-After', Math.ceil((entry.resetAt-now)/1000))
         .send({ code: 'RATE_LIMITED', message: 'Có quá nhiều lần thao tác. Hãy thử lại sau.' });

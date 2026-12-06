@@ -85,6 +85,20 @@ class ApiClient {
     }
   }
 
+  Future<String> rawText(String method, String path) async {
+    final abort = Completer<void>();
+    final request = http.AbortableRequest(
+      method,
+      uri(path),
+      abortTrigger: abort.future,
+    )..headers.addAll(headers);
+    final response = await _send(request, abort);
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      decode(response);
+    }
+    return utf8.decode(response.bodyBytes);
+  }
+
   Json decode(http.Response response) {
     Json value;
     try {
@@ -132,6 +146,52 @@ class ApiClient {
         'GET',
         uri('/evidence/$id${thumbnail ? '?thumbnail=1' : ''}'),
         abortTrigger:abort.future,
+      )..headers.addAll(headers),
+      abort,
+    );
+    if (response.statusCode != 200) decode(response);
+    return response.bodyBytes;
+  }
+
+  Future<Json> uploadTeamDocument({
+    required String title,
+    required String filename,
+    Uint8List? bytes,
+    String? filePath,
+  }) async {
+    final abort = Completer<void>();
+    final request = http.AbortableMultipartRequest(
+      'POST',
+      uri('/teams/me/documents'),
+      abortTrigger: abort.future,
+    )
+      ..headers.addAll(headers)
+      ..fields['title'] = title;
+    if (filePath != null && !kIsWeb) {
+      request.files.add(
+        await http.MultipartFile.fromPath(
+          'document',
+          filePath,
+          filename: filename,
+        ),
+      );
+    } else if (bytes != null) {
+      request.files.add(
+        http.MultipartFile.fromBytes('document', bytes, filename: filename),
+      );
+    } else {
+      throw const ApiFailure(400, 'INVALID_UPLOAD', 'Thiếu tệp minh chứng.');
+    }
+    return decode(await _send(request, abort));
+  }
+
+  Future<Uint8List> downloadTeamDocument(String id) async {
+    final abort = Completer<void>();
+    final response = await _send(
+      http.AbortableRequest(
+        'GET',
+        uri('/teams/documents/$id'),
+        abortTrigger: abort.future,
       )..headers.addAll(headers),
       abort,
     );

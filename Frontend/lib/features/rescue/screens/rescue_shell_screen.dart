@@ -1,13 +1,14 @@
 import 'package:flutter/material.dart';
 
+import '../../../core/data/relief_repository.dart';
 import '../../../core/theme/app_colors.dart';
 import 'r06_my_team_screen.dart';
 import '../../dispatch/dispatch_screen.dart';
 import 'r17_offline_download_screen.dart';
 
 class RescueShellScreen extends StatefulWidget {
-  final int initialIndex;
-  const RescueShellScreen({super.key, this.initialIndex = 0});
+  final int? initialIndex;
+  const RescueShellScreen({super.key, this.initialIndex});
 
   @override
   State<RescueShellScreen> createState() => _RescueShellScreenState();
@@ -27,7 +28,8 @@ class _RescueShellScreenState extends State<RescueShellScreen> {
   @override
   void initState() {
     super.initState();
-    _currentIndex = widget.initialIndex;
+    final approved = reliefRepository.account?['teamApproved'] ?? true;
+    _currentIndex = widget.initialIndex ?? (approved == true ? 0 : 3);
     _visited.add(_currentIndex);
   }
 

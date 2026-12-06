@@ -1,17 +1,41 @@
 import { randomUUID } from 'node:crypto';
 import { PoolClient } from 'pg';
 import { z } from 'zod';
-import { Actor, requireAdmin, requireRole } from '../auth/auth.service.js';
+import { Actor, DEFAULT_NOTIFICATION_PREFERENCES, requireAdmin, requireRole } from '../auth/auth.service.js';
 import { recordAccessAudit, recordBatchAccessAudit } from '../common/audit.js';
+import { CatalogsService } from '../common/catalogs.js';
 import { AppConfig } from '../common/config.js';
 import { Database } from '../common/database.js';
 import { ApiError } from '../common/errors.js';
 import { Operations } from '../common/operations.js';
-import { cancelSchema, reportSchema, RequestData, reviewSchema, submitSchema } from './schemas.js';
+import { cancelSchema, feedbackSchema, reportSchema, RequestData, reviewSchema, submitSchema } from './schemas.js';
 
 type Sql = Pick<PoolClient, 'query'>;
 export class RequestsService {
-  constructor(private readonly db: Database, private readonly operations: Operations, private readonly config: AppConfig) {}
+  constructor(
+    private readonly db: Database,
+    private readonly operations: Operations,
+    private readonly config: AppConfig,
+    private readonly catalogs?: CatalogsService,
+  ) {}
+
+  private async validateAgainstCatalog(data: RequestData) {
+    if (!this.catalogs) return;
+    const cat = await this.catalogs.getCatalogs();
+    const issues: z.ZodIssue[] = [];
+    for (const type of data.types) {
+      if (!cat.reliefTypes.includes(type)) {
+        issues.push({ code: 'custom', path: ['types'], message: `Loại hỗ trợ "${type}" không nằm trong danh mục đang áp dụng.` });
+        break;
+      }
+    }
+    if (!cat.urgencyLevels.includes(data.urgency)) {
+      issues.push({ code: 'custom', path: ['urgency'], message: `Mức độ khẩn cấp "${data.urgency}" không nằm trong danh mục đang áp dụng.` });
+    }
+    if (issues.length) {
+      throw new z.ZodError(issues);
+    }
+  }
   private async lockAccount(sql: Sql, actor: Actor) {
     const result = await sql.query('SELECT role,permissions,team_approved,phone_verified_at FROM accounts WHERE id=$1 AND locked_at IS NULL FOR SHARE', [actor.id]);
     const row = result.rows[0];
@@ -63,6 +87,7 @@ export class RequestsService {
   async create(actor: Actor, input: unknown) {
     requireRole(actor, 'citizen');
     const body = submitSchema.parse(input);
+    await this.validateAgainstCatalog(body.data);
     try {
       return await this.operations.run(actor, body.operationId, 'request.create', body.data, async sql => {
         await this.lockAccount(sql, actor);
@@ -84,6 +109,7 @@ export class RequestsService {
   async update(actor: Actor, id: string, input: unknown, revision: number | null) {
     requireRole(actor, 'citizen');
     const body = submitSchema.parse(input);
+    await this.validateAgainstCatalog(body.data);
     return this.operations.run(actor, body.operationId, `request.update:${id}`, { data: body.data, revision }, async sql => {
       await this.lockAccount(sql, actor);
       const prior = await this.row(sql, id, true);
@@ -137,8 +163,23 @@ export class RequestsService {
         revision=revision+1,updated_at=clock_timestamp() WHERE id=$1 RETURNING *`, [id, body.decision, body.reason]);
       await this.event(sql, result.rows[0], actor, 'reviewed', { decision: body.decision, reason: body.reason });
       const label = { valid: 'hợp lệ', needs_info: 'cần bổ sung thông tin', invalid: 'không hợp lệ' }[body.decision];
+      const noticeKind = body.decision === 'needs_info' ? 'needs_info' : 'review';
       await sql.query('INSERT INTO notices(account_id,request_id,kind,message) VALUES($1,$2,$3,$4)',
-        [prior.owner_id, id, 'review', `Yêu cầu của bạn được đánh dấu ${label}.${body.reason ? ' ' + body.reason : ''}`]);
+        [prior.owner_id, id, noticeKind, `Yêu cầu của bạn được đánh dấu ${label}.${body.reason ? ' ' + body.reason : ''}`]);
+      if (body.decision === 'needs_info' || body.decision === 'invalid') {
+        const activeAssign = await sql.query('SELECT rescuer_id FROM assignments WHERE request_id=$1 AND ended_at IS NULL', [id]);
+        if (activeAssign.rowCount) {
+          await sql.query(
+            'INSERT INTO notices(account_id,request_id,kind,message) VALUES($1,$2,$3,$4)',
+            [
+              activeAssign.rows[0].rescuer_id,
+              id,
+              'task.review_changed',
+              `Quản trị đã cập nhật trạng thái xác minh nhiệm vụ thành "${label}".${body.reason ? ' Lý do: ' + body.reason : ''}`,
+            ],
+          );
+        }
+      }
       return this.receipt(result.rows[0]);
     });
   }
@@ -157,11 +198,18 @@ export class RequestsService {
       return { reportId, requestId: id, serverSavedAt: new Date(result.rows[0].updated_at).toISOString() };
     });
   }
-  async canReadPrivate(actor: Actor, id: string, sql: Sql = this.db.pool) {
+  async canReadPrivate(
+    actor: Actor,
+    id: string,
+    sql: Sql = this.db.pool,
+    options?: { allowHistoricalRescue?: boolean },
+  ) {
     const row = await this.row(sql, id);
     if (actor.role === 'citizen') { this.owner(actor, row); return row; }
     if (actor.role === 'admin') { requireAdmin(actor, 'requests:read'); return row; }
-    const assigned = await sql.query('SELECT id FROM assignments WHERE request_id=$1 AND rescuer_id=$2 AND ended_at IS NULL', [id, actor.id]);
+    const assigned = options?.allowHistoricalRescue
+      ? await sql.query('SELECT id FROM assignments WHERE request_id=$1 AND rescuer_id=$2 LIMIT 1', [id, actor.id])
+      : await sql.query('SELECT id FROM assignments WHERE request_id=$1 AND rescuer_id=$2 AND ended_at IS NULL', [id, actor.id]);
     if (!assigned.rowCount) throw new ApiError(404, 'REQUEST_NOT_FOUND', 'Không tìm thấy yêu cầu hoặc bạn chưa được phân công.');
     return row;
   }
@@ -173,23 +221,90 @@ export class RequestsService {
   async get(actor: Actor, id: string) {
     const row = await this.canReadPrivate(actor, id);
     await recordAccessAudit(this.db, actor, id, row.owner_id, 'request_detail_view');
-    const [owner, photos, history, reports] = await Promise.all([
+    const [owner, photos, history, reports, outcomeRes, feedbackRes] = await Promise.all([
       this.db.pool.query('SELECT display_name,phone FROM accounts WHERE id=$1', [row.owner_id]),
-      this.db.pool.query('SELECT id,byte_length,captured_at,latitude,longitude,received_at FROM evidence WHERE request_id=$1 ORDER BY received_at,id', [id]),
+      this.db.pool.query('SELECT id,kind,byte_length,captured_at,latitude,longitude,received_at FROM evidence WHERE request_id=$1 ORDER BY received_at,id', [id]),
       this.db.pool.query('SELECT id,action,revision,details,created_at FROM request_history WHERE request_id=$1 ORDER BY id DESC LIMIT 21', [id]),
       actor.role === 'admin' ? this.db.pool.query('SELECT id,reason,created_at FROM fraud_reports WHERE request_id=$1 ORDER BY created_at DESC LIMIT 100', [id]) : Promise.resolve({ rows: [] }),
+      this.db.pool.query(
+        `SELECT o.people_reached, o.delivered_items, o.notes, o.completed_at, a.display_name AS team_name
+         FROM rescue_outcomes o
+         LEFT JOIN accounts a ON a.id = o.rescuer_id
+         WHERE o.request_id=$1`,
+        [id],
+      ),
+      this.db.pool.query('SELECT id,confirmed_received,rating,comment,created_at,updated_at FROM request_feedback WHERE request_id=$1', [id]),
     ]);
+    const requestPhotos = photos.rows.filter(p => p.kind !== 'completion');
+    const completionPhotos = photos.rows.filter(p => p.kind === 'completion');
+    const outcomeRow = outcomeRes.rows[0];
+    const feedbackRow = feedbackRes.rows[0];
     return { ...this.summary(row), data: row.data,
       contact: { name: owner.rows[0].display_name, phone: owner.rows[0].phone },
       reviewReason: row.review_reason, clientActionAt: new Date(row.client_action_at).toISOString(),
       receivedAt: new Date(row.received_at).toISOString(),
       clockDifferenceSeconds: Math.round((new Date(row.client_action_at).getTime() - new Date(row.received_at).getTime()) / 1000),
-      evidence: photos.rows.map(p => ({ id: p.id, byteLength: p.byte_length, capturedAt: new Date(p.captured_at).toISOString(),
+      evidence: requestPhotos.map(p => ({ id: p.id, byteLength: p.byte_length, capturedAt: new Date(p.captured_at).toISOString(),
         latitude: p.latitude, longitude: p.longitude, receivedAt: new Date(p.received_at).toISOString() })),
+      completionEvidence: completionPhotos.map(p => ({ id: p.id, byteLength: p.byte_length, capturedAt: new Date(p.captured_at).toISOString(),
+        latitude: p.latitude, longitude: p.longitude, receivedAt: new Date(p.received_at).toISOString() })),
+      outcome: outcomeRow ? {
+        peopleReached: outcomeRow.people_reached,
+        deliveredItems: outcomeRow.delivered_items ?? [],
+        notes: outcomeRow.notes ?? '',
+        teamName: outcomeRow.team_name ?? null,
+        completedAt: new Date(outcomeRow.completed_at).toISOString(),
+      } : null,
+      feedback: feedbackRow ? {
+        id: feedbackRow.id,
+        confirmedReceived: feedbackRow.confirmed_received,
+        rating: feedbackRow.rating,
+        comment: feedbackRow.comment ?? '',
+        createdAt: new Date(feedbackRow.created_at).toISOString(),
+        updatedAt: new Date(feedbackRow.updated_at).toISOString(),
+      } : null,
       history: history.rows.slice(0,20).map(h => ({ id: String(h.id), action: h.action, revision: h.revision, details: h.details, at: new Date(h.created_at).toISOString() })),
       historyNextCursor: history.rows.length>20 ? String(history.rows[19].id) : null,
       reports: reports.rows.map(r => ({ id: r.id, reason: r.reason, at: new Date(r.created_at).toISOString() })),
     };
+  }
+  async submitFeedback(actor: Actor, id: string, input: unknown) {
+    requireRole(actor, 'citizen');
+    const body = feedbackSchema.parse(input);
+    return this.db.transaction(async sql => {
+      await this.lockAccount(sql, actor);
+      const row = await this.row(sql, id, true);
+      this.owner(actor, row);
+      if (row.stage !== 'completed') {
+        throw new ApiError(409, 'FEEDBACK_ONLY_ON_COMPLETED', 'Chỉ có thể xác nhận hoặc phản hồi sau khi yêu cầu đã hoàn thành.');
+      }
+      const feedbackId = randomUUID();
+      const res = await sql.query(
+        `INSERT INTO request_feedback(id, request_id, citizen_id, confirmed_received, rating, comment)
+         VALUES($1, $2, $3, $4, $5, $6)
+         ON CONFLICT (request_id) DO UPDATE
+           SET confirmed_received = EXCLUDED.confirmed_received,
+               rating = EXCLUDED.rating,
+               comment = EXCLUDED.comment,
+               updated_at = clock_timestamp()
+         RETURNING id, confirmed_received, rating, comment, created_at, updated_at`,
+        [feedbackId, id, actor.id, body.confirmedReceived, body.rating ?? null, body.comment],
+      );
+      await this.event(sql, row, actor, 'request.feedback', {
+        confirmedReceived: body.confirmedReceived,
+        rating: body.rating ?? null,
+      });
+      const saved = res.rows[0];
+      return {
+        id: saved.id,
+        requestId: id,
+        confirmedReceived: saved.confirmed_received,
+        rating: saved.rating,
+        comment: saved.comment ?? '',
+        createdAt: new Date(saved.created_at).toISOString(),
+        updatedAt: new Date(saved.updated_at).toISOString(),
+      };
+    });
   }
   async history(actor: Actor, id: string, before?: string) {
     await this.canReadPrivate(actor,id);
@@ -241,12 +356,37 @@ export class RequestsService {
       };
     }).sort((a,b) => Number(b.sameCoordinates)-Number(a.sameCoordinates) || b.contentSimilarity-a.contentSimilarity || a.distanceMetres-b.distanceMetres).slice(0,10) };
   }
-  async notices(actor: Actor, before?: string) {
+  private classifyNoticeCategory(kind: string, message: string): keyof typeof DEFAULT_NOTIFICATION_PREFERENCES {
+    if (kind === 'needs_info' || kind === 'verification_needed' || (kind === 'review' && message.includes('cần bổ sung'))) {
+      return 'needsInfoAlerts';
+    }
+    if (kind === 'task.assigned' || kind === 'task.transferred' || kind === 'task.review_changed') {
+      return 'taskChanges';
+    }
+    if (kind === 'flood_alert') {
+      return 'floodAlerts';
+    }
+    return 'requestUpdates';
+  }
+  async notices(actor: Actor, before?: string, includeAll = false) {
     const cursor = before ? z.string().regex(/^\d{1,18}$/).parse(before) : null;
-    const result = await this.db.pool.query('SELECT id,request_id,kind,message,created_at,read_at FROM notices WHERE account_id=$1 AND ($2::bigint IS NULL OR id<$2) ORDER BY id DESC LIMIT 31', [actor.id, cursor]);
-    const rows = result.rows.slice(0,30);
-    return { items: rows.map(n => ({ id: String(n.id), requestId: n.request_id, kind: n.kind, message: n.message,
-      createdAt: new Date(n.created_at).toISOString(), read: !!n.read_at })), nextCursor: result.rows.length>30 ? String(rows.at(-1).id) : null };
+    const prefRes = await this.db.pool.query('SELECT notification_preferences FROM accounts WHERE id=$1', [actor.id]);
+    const rawPrefs = prefRes.rows[0]?.notification_preferences ?? {};
+    const prefs = {
+      requestUpdates: rawPrefs.requestUpdates ?? DEFAULT_NOTIFICATION_PREFERENCES.requestUpdates,
+      needsInfoAlerts: rawPrefs.needsInfoAlerts ?? DEFAULT_NOTIFICATION_PREFERENCES.needsInfoAlerts,
+      taskChanges: rawPrefs.taskChanges ?? DEFAULT_NOTIFICATION_PREFERENCES.taskChanges,
+      floodAlerts: rawPrefs.floodAlerts ?? DEFAULT_NOTIFICATION_PREFERENCES.floodAlerts,
+    };
+    const result = await this.db.pool.query('SELECT id,request_id,kind,message,created_at,read_at FROM notices WHERE account_id=$1 AND ($2::bigint IS NULL OR id<$2) ORDER BY id DESC LIMIT 60', [actor.id, cursor]);
+    const filtered = result.rows.filter(n => {
+      if (includeAll) return true;
+      const cat = this.classifyNoticeCategory(n.kind, n.message);
+      return prefs[cat] !== false;
+    });
+    const rows = filtered.slice(0, 30);
+    return { items: rows.map(n => ({ id: String(n.id), requestId: n.request_id, kind: n.kind, category: this.classifyNoticeCategory(n.kind, n.message), message: n.message,
+      createdAt: new Date(n.created_at).toISOString(), read: !!n.read_at })), nextCursor: filtered.length>30 ? String(rows.at(-1).id) : null };
   }
   async readNotice(actor: Actor, id: string) {
     z.string().regex(/^\d{1,18}$/).parse(id);

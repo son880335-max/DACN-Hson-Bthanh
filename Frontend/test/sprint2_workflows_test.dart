@@ -363,7 +363,7 @@ void main() {
       expect(requested, 1);
       expect(draft.photos, isEmpty);
       expect(find.textContaining('Chưa cấp quyền camera.'), findsOneWidget);
-      final next = find.text('Tiếp tục không thêm ảnh');
+      final next = find.text('Tiếp tục');
       await tester.ensureVisible(next);
       await tester.tap(next);
       await tester.pumpAndSettle();

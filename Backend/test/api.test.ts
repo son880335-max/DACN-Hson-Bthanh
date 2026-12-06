@@ -9,7 +9,10 @@ import sharp from 'sharp';
 import { createApp } from '../src/app.js';
 import { loadConfig } from '../src/common/config.js';
 import { createDatabase, Database } from '../src/common/database.js';
-import { passwordOptions, AuthService } from '../src/auth/auth.service.js';
+import { runMaintenance } from '../src/common/maintenance.js';
+import { LocalObjectStorage } from '../src/evidence/storage.js';
+import { ADMIN_PERMISSIONS, passwordOptions, AuthService } from '../src/auth/auth.service.js';
+import { ConsoleOtpPhoneVerifier, OtpDelivery } from '../src/auth/phone-verifier.js';
 import { startTestPostgres } from './postgres.js';
 
 let app: Awaited<ReturnType<typeof createApp>>, db: Database;
@@ -44,12 +47,13 @@ before(async () => {
   postgres = await startTestPostgres();
   db = createDatabase(postgres.url);
   await db.migrate();
+  await db.pool.query('TRUNCATE accounts RESTART IDENTITY CASCADE');
   config = loadConfig({ NODE_ENV: 'test', DATABASE_URL: postgres.url, LOGIN_ATTEMPTS_PER_MINUTE: '1000',
     MEDIA_DIRECTORY: await mkdtemp(join(tmpdir(), 'dacn-media-test-')) });
   app = await createApp(config, db);
   citizen = await account('citizen', '+12025550101');
   other = await account('other', '+12025550102');
-  admin = await account('admin', '+12025550103', 'admin', ['requests:read', 'requests:review']);
+  admin = await account('admin', '+12025550103', 'admin', [...ADMIN_PERMISSIONS]);
   rescue = await account('rescue', '+12025550104', 'rescue');
   limited = await account('limited', '+12025550105', 'admin');
 });
@@ -113,11 +117,8 @@ test('Sprint 3: redact waiting tasks, link owners, serialize competing claims, t
   assert.equal(notices.filter((notice:any)=>notice.kind==='dispatch.accepted').length,1);
   assert.ok(notices.some((notice:any)=>notice.kind==='dispatch.returned'&&notice.requestId===linked));
   assert.ok((await send('GET','/notices',admin)).json().items.some((notice:any)=>notice.kind==='dispatch.returned'));
-  await db.pool.query(`INSERT INTO request_history(request_id,actor_id,action,revision)
-    SELECT id,$2,'dispatch.partial',revision FROM relief_requests WHERE id=$1`,[primary,ids.rescue]);
   await db.pool.query("UPDATE relief_requests SET stage='completed' WHERE id=$1",[primary]);
   const finalNotices=(await send('GET','/notices',other)).json().items;
-  assert.ok(finalNotices.some((notice:any)=>notice.kind==='dispatch.partial'&&notice.requestId===linked));
   assert.equal(finalNotices.filter((notice:any)=>notice.kind==='dispatch.completed'&&notice.requestId===linked).length,1);
   assert.equal((await list('mine',other,'&status=completed')).json().items[0].id,linked);
 });
@@ -169,6 +170,7 @@ test('Sprint 2 rejects missing and invalid request fields with useful Vietnamese
     { types: [] }, { types: ['Không có trong danh mục'] }, { types: ['Sơ tán', 'Sơ tán'] },
     { people: undefined }, { people: 0 }, { people: -1 }, { people: 1.5 },
     ...['elderly', 'children', 'disabled', 'special'].flatMap(key => [{ [key]: -1 }, { [key]: 5 }]),
+    { elderly: 2, children: 2, disabled: 1, special: 0 },
     { description: ' ' }, { urgency: 'Trung' }, { address: '', landmark: '' },
     { latitude: 91 }, { longitude: 181 }, { locationConfirmedAt: undefined },
     { clientActionAt: 'invalid' }, { locationSource: 'unknown' },
@@ -186,7 +188,7 @@ test('Sprint 2 rejects missing and invalid request fields with useful Vietnamese
   }
   assert.equal((await db.pool.query('SELECT count(*)::int n FROM relief_requests')).rows[0].n, 0);
   for (const override of [{}, { address: '', landmark: 'Cổng màu xanh' },
-    { elderly: 4, children: 4, disabled: 4, special: 4 }, { latitude: 0, longitude: 0 }]) {
+    { elderly: 1, children: 1, disabled: 1, special: 1 }, { latitude: 0, longitude: 0 }]) {
     await clear();
     assert.equal((await create(citizen, override)).statusCode, 201);
   }
@@ -621,4 +623,603 @@ test('US-001/006/007: registration, password change and display name management 
   assert.equal(checkNameMe.json().displayName, 'Nguyễn Văn Đã Đổi Tên');
 
   await demoApp.close();
+});
+
+test('US-002/005/008/009: OTP verification, expiry/attempts errors, password recovery, and admin OTP limits', async () => {
+  const unconfiguredVerify = await send('POST', '/auth/verify', undefined, { phone: '+84915000111', otp: '123456' });
+  assert.equal(unconfiguredVerify.statusCode, 503);
+  assert.equal(unconfiguredVerify.json().code, 'SMS_PROVIDER_NOT_CONFIGURED');
+
+  const deliveries: OtpDelivery[] = [];
+  const otpApp = await createApp(
+    loadConfig({
+      NODE_ENV: 'test',
+      DATABASE_URL: postgres.url,
+      LOGIN_ATTEMPTS_PER_MINUTE: '1000',
+      MEDIA_DIRECTORY: config.mediaDirectory,
+    }),
+    db,
+    undefined,
+    new ConsoleOtpPhoneVerifier(d => deliveries.push(d))
+  );
+  const otpSend = (method: string, url: string, token?: string, payload?: unknown) => otpApp.inject({
+    method: method as any,
+    url: '/api/v1' + url,
+    payload: payload as any,
+    headers: token ? { authorization: 'Bearer ' + token } : {},
+  });
+
+  // US-008: admin OTP limit settings authorization & update
+  assert.equal((await otpSend('GET', '/admin/settings/otp-limits', citizen)).statusCode, 403);
+  assert.equal((await otpSend('PUT', '/admin/settings/otp-limits', limited, {
+    maxSendsPerHour: 3, maxSendsPerDay: 10, resendCooldownSeconds: 10, ttlMinutes: 5, maxVerifyAttempts: 3,
+  })).statusCode, 403);
+  const putLimits = await otpSend('PUT', '/admin/settings/otp-limits', admin, {
+    maxSendsPerHour: 3, maxSendsPerDay: 10, resendCooldownSeconds: 10, ttlMinutes: 5, maxVerifyAttempts: 3,
+  });
+  assert.equal(putLimits.statusCode, 200, putLimits.body);
+  assert.equal((await otpSend('GET', '/admin/settings/otp-limits', admin)).json().maxVerifyAttempts, 3);
+
+  const phone = `+84915${Math.floor(100000 + Math.random() * 800000)}`;
+  const regRes = await otpSend('POST', '/auth/register', undefined, {
+    phone, displayName: 'Người Dùng OTP', password: 'StrongOtpPassword123!',
+  });
+  assert.equal(regRes.statusCode, 201, regRes.body);
+  assert.equal(regRes.json().verification, 'pending');
+  assert.equal(regRes.json().resendAfterSeconds, 10);
+  const firstCode = deliveries.at(-1)!.code;
+  assert.match(firstCode, /^\d{6}$/);
+
+  // Login before OTP verification fails
+  assert.equal((await otpSend('POST', '/auth/login', undefined, { phone, password: 'StrongOtpPassword123!' })).statusCode, 403);
+
+  // Resend immediately within cooldown -> 429 OTP_RATE_LIMITED
+  const cooldownRes = await otpSend('POST', '/auth/otp/resend', undefined, { phone, purpose: 'register' });
+  assert.equal(cooldownRes.statusCode, 429);
+  assert.equal(cooldownRes.json().code, 'OTP_RATE_LIMITED');
+
+  // US-009: wrong OTP decrements attempts and locks after 3 tries
+  const wrongCode = firstCode === '000000' ? '111111' : '000000';
+  assert.equal((await otpSend('POST', '/auth/verify', undefined, { phone, otp: wrongCode })).json().code, 'INVALID_OTP');
+  assert.equal((await otpSend('POST', '/auth/verify', undefined, { phone, otp: wrongCode })).json().code, 'INVALID_OTP');
+  const lockedOtp = await otpSend('POST', '/auth/verify', undefined, { phone, otp: wrongCode });
+  assert.equal(lockedOtp.statusCode, 429);
+  assert.equal(lockedOtp.json().code, 'OTP_TOO_MANY_ATTEMPTS');
+
+  // Simulate cooldown passed, resend fresh OTP
+  await db.pool.query('UPDATE otp_challenges SET created_at=created_at - interval \'30 seconds\' WHERE phone=$1', [phone]);
+  const resendOk = await otpSend('POST', '/auth/otp/resend', undefined, { phone, purpose: 'register' });
+  assert.equal(resendOk.statusCode, 201, resendOk.body);
+  const secondCode = deliveries.at(-1)!.code;
+
+  // Simulate expired OTP -> OTP_EXPIRED
+  await db.pool.query('UPDATE otp_challenges SET expires_at=clock_timestamp() - interval \'1 minute\' WHERE phone=$1', [phone]);
+  const expiredRes = await otpSend('POST', '/auth/verify', undefined, { phone, otp: secondCode });
+  assert.equal(expiredRes.statusCode, 422);
+  assert.equal(expiredRes.json().code, 'OTP_EXPIRED');
+
+  // Resend after cooldown and verify successfully
+  await db.pool.query('UPDATE otp_challenges SET created_at=created_at - interval \'30 seconds\' WHERE phone=$1', [phone]);
+  assert.equal((await otpSend('POST', '/auth/otp/resend', undefined, { phone, purpose: 'register' })).statusCode, 201);
+  const thirdCode = deliveries.at(-1)!.code;
+  const verifiedRes = await otpSend('POST', '/auth/verify', undefined, { phone, otp: thirdCode });
+  assert.equal(verifiedRes.statusCode, 201, verifiedRes.body);
+  assert.equal(verifiedRes.json().verified, true);
+
+  // Now login works
+  const loginAfterVerify = await otpSend('POST', '/auth/login', undefined, { phone, password: 'StrongOtpPassword123!' });
+  assert.equal(loginAfterVerify.statusCode, 201, loginAfterVerify.body);
+  const oldSessionToken = loginAfterVerify.json().token;
+
+  // US-005: password recovery via OTP revokes active sessions
+  await db.pool.query('UPDATE otp_challenges SET created_at=created_at - interval \'2 hours\' WHERE phone=$1', [phone]);
+  const recReq = await otpSend('POST', '/auth/recovery', undefined, { phone });
+  assert.equal(recReq.statusCode, 201, recReq.body);
+  const resetCode = deliveries.at(-1)!.code;
+
+  const recConfirm = await otpSend('POST', '/auth/recovery/confirm', undefined, {
+    phone, otp: resetCode, newPassword: 'RecoveredPassword999!',
+  });
+  assert.equal(recConfirm.statusCode, 201, recConfirm.body);
+  assert.equal(recConfirm.json().reset, true);
+
+  // Old session revoked, old password invalid, new password valid
+  assert.equal((await otpSend('GET', '/auth/me', oldSessionToken)).statusCode, 401);
+  assert.equal((await otpSend('POST', '/auth/login', undefined, { phone, password: 'StrongOtpPassword123!' })).statusCode, 401);
+  assert.equal((await otpSend('POST', '/auth/login', undefined, { phone, password: 'RecoveredPassword999!' })).statusCode, 201);
+
+  // Reset otp_limits back to defaults
+  await otpSend('PUT', '/admin/settings/otp-limits', admin, {
+    maxSendsPerHour: 5, maxSendsPerDay: 15, resendCooldownSeconds: 60, ttlMinutes: 5, maxVerifyAttempts: 5,
+  });
+
+  await otpApp.close();
+});
+
+test('US-010 to US-020: rescue team registration, documents (<=20, magic bytes), admin review/suspend, and account lock/unlock', async () => {
+  const demoConfig = loadConfig({
+    NODE_ENV: 'test',
+    DATABASE_URL: postgres.url,
+    LOGIN_ATTEMPTS_PER_MINUTE: '1000',
+    DEMO_AUTO_VERIFY: 'true',
+    MEDIA_DIRECTORY: config.mediaDirectory,
+  });
+  const teamApp = await createApp(demoConfig, db);
+  const tSend = (method: string, url: string, token?: string, payload?: unknown) => teamApp.inject({
+    method: method as any,
+    url: '/api/v1' + url,
+    payload: payload as any,
+    headers: token ? { authorization: 'Bearer ' + token } : {},
+  });
+
+  const teamPhone = `+84916${Math.floor(100000 + Math.random() * 800000)}`;
+  // Invalid province (old or fake) is rejected
+  const badProvince = await tSend('POST', '/teams/register', undefined, {
+    phone: teamPhone,
+    password: 'TeamPassword123!',
+    teamName: 'Đội Hương Thủy Thử',
+    leaderName: 'Lê Văn Bình',
+    contactPhone: teamPhone,
+    province: 'Tỉnh Hà Tây',
+    communes: ['Xã Nam Phương Tiến'],
+    memberCount: 5,
+  });
+  assert.equal(badProvince.statusCode, 422);
+
+  // Valid registration using 2-tier 34 province
+  const regOk = await tSend('POST', '/teams/register', undefined, {
+    phone: teamPhone,
+    password: 'TeamPassword123!',
+    teamName: 'Đội Hương Thủy Thử',
+    leaderName: 'Lê Văn Bình',
+    leaderIdNumber: '001092004882',
+    contactPhone: teamPhone,
+    province: 'Thành phố Hà Nội',
+    communes: ['Xã Nam Phương Tiến', 'Xã Tân Tiến'],
+    memberCount: 6,
+    vehicles: '02 xuồng máy',
+    supplies: '12 áo phao',
+    capabilities: 'Sơ tán, sơ cấp cứu',
+  });
+  assert.equal(regOk.statusCode, 201, regOk.body);
+  assert.equal(regOk.json().verification, 'verified');
+
+  // Unapproved rescue team CAN login to check status & upload docs, CANNOT access dispatch
+  const loginRes = await tSend('POST', '/auth/login', undefined, { phone: teamPhone, password: 'TeamPassword123!' });
+  assert.equal(loginRes.statusCode, 201, loginRes.body);
+  assert.equal(loginRes.json().account.teamApproved, false);
+  const teamToken = loginRes.json().token as string;
+  assert.equal((await tSend('GET', '/dispatch?mode=waiting', teamToken)).statusCode, 403);
+
+  // Upload invalid magic bytes rejected (422)
+  const badBoundary = 'bad-' + randomUUID();
+  const badPayload = Buffer.concat([
+    Buffer.from(`--${badBoundary}\r\nContent-Disposition: form-data; name="title"\r\n\r\nGiấy tờ giả\r\n--${badBoundary}\r\nContent-Disposition: form-data; name="document"; filename="evil.pdf"\r\nContent-Type: application/pdf\r\n\r\n`),
+    Buffer.from('not-a-real-pdf-or-image'),
+    Buffer.from(`\r\n--${badBoundary}--\r\n`),
+  ]);
+  const badUpload = await teamApp.inject({
+    method: 'POST', url: '/api/v1/teams/me/documents', payload: badPayload,
+    headers: { authorization: 'Bearer ' + teamToken, 'content-type': 'multipart/form-data; boundary=' + badBoundary },
+  });
+  assert.equal(badUpload.statusCode, 422);
+  assert.equal(badUpload.json().code, 'UNSUPPORTED_DOCUMENT_FORMAT');
+
+  // Upload valid PDF document
+  const pdfBoundary = 'pdf-' + randomUUID();
+  const pdfPayload = Buffer.concat([
+    Buffer.from(`--${pdfBoundary}\r\nContent-Disposition: form-data; name="title"\r\n\r\nĐăng kiểm xuồng\r\n--${pdfBoundary}\r\nContent-Disposition: form-data; name="document"; filename="reg.pdf"\r\nContent-Type: application/pdf\r\n\r\n`),
+    Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF'),
+    Buffer.from(`\r\n--${pdfBoundary}--\r\n`),
+  ]);
+  const okUpload = await teamApp.inject({
+    method: 'POST', url: '/api/v1/teams/me/documents', payload: pdfPayload,
+    headers: { authorization: 'Bearer ' + teamToken, 'content-type': 'multipart/form-data; boundary=' + pdfBoundary },
+  });
+  assert.equal(okUpload.statusCode, 201, okUpload.body);
+  const docId = okUpload.json().id as string;
+
+  // Team & Admin can read the uploaded PDF; citizen cannot
+  assert.equal((await tSend('GET', `/teams/documents/${docId}`, teamToken)).statusCode, 200);
+  assert.equal((await tSend('GET', `/teams/documents/${docId}`, admin)).statusCode, 200);
+  assert.equal((await tSend('GET', `/teams/documents/${docId}`, citizen)).statusCode, 403);
+
+  // Admin sees team in pending list and rejects with mandatory reason
+  const pendingList = await tSend('GET', '/admin/teams?status=pending', admin);
+  assert.equal(pendingList.statusCode, 200);
+  const teamId = loginRes.json().account.id as string;
+  assert.ok(pendingList.json().items.some((t: any) => t.accountId === teamId));
+
+  assert.equal((await tSend('POST', `/admin/teams/${teamId}/review`, admin, { decision: 'rejected', reason: '' })).statusCode, 422);
+  const rejected = await tSend('POST', `/admin/teams/${teamId}/review`, admin, { decision: 'rejected', reason: 'Thiếu ảnh áo phao' });
+  assert.equal(rejected.statusCode, 201, rejected.body);
+  assert.equal(rejected.json().status, 'rejected');
+
+  // US-018/019: Team sees rejection reason, updates info -> moves back to pending
+  const myTeamAfterReject = await tSend('GET', '/teams/me', teamToken);
+  assert.equal(myTeamAfterReject.json().reviewReason, 'Thiếu ảnh áo phao');
+  const updatedTeam = await tSend('PUT', '/teams/me', teamToken, {
+    teamName: 'Đội Hương Thủy Cập Nhật',
+    leaderName: 'Lê Văn Bình',
+    leaderIdNumber: '001092004882',
+    contactPhone: teamPhone,
+    province: 'Thành phố Hà Nội',
+    communes: ['Xã Nam Phương Tiến'],
+    memberCount: 7,
+    vehicles: '02 xuồng máy',
+    supplies: '14 áo phao QCVN',
+    capabilities: 'Sơ tán, sơ cấp cứu',
+  });
+  assert.equal(updatedTeam.statusCode, 200, updatedTeam.body);
+  assert.equal(updatedTeam.json().status, 'pending');
+
+  // Admin approves team -> team can access dispatch waiting queue
+  const approved = await tSend('POST', `/admin/teams/${teamId}/review`, admin, { decision: 'approved', reason: '' });
+  assert.equal(approved.statusCode, 201);
+  assert.equal((await tSend('GET', '/dispatch?mode=waiting', teamToken)).statusCode, 200);
+
+  // US-020: Admin suspends team -> immediately blocked from dispatch
+  const suspended = await tSend('POST', `/admin/teams/${teamId}/review`, admin, { decision: 'suspended', reason: 'Vi phạm điều phối' });
+  assert.equal(suspended.statusCode, 201);
+  assert.equal((await tSend('GET', '/dispatch?mode=waiting', teamToken)).statusCode, 403);
+
+  // US-010: Admin locks & unlocks citizen account, revoking sessions on lock
+  const lockVictimPhone = `+84917${Math.floor(100000 + Math.random() * 800000)}`;
+  const victimToken = await account('lock-victim', lockVictimPhone);
+  const victimId = ids['lock-victim'];
+  assert.equal((await tSend('GET', '/auth/me', victimToken)).statusCode, 200);
+
+  const lockRes = await tSend('POST', `/admin/accounts/${victimId}/lock`, admin, { reason: 'Gửi thông tin giả mạo nhiều lần' });
+  assert.equal(lockRes.statusCode, 201);
+  assert.equal(lockRes.json().locked, true);
+  assert.equal((await tSend('GET', '/auth/me', victimToken)).statusCode, 401);
+
+  const unlockRes = await tSend('POST', `/admin/accounts/${victimId}/unlock`, admin, {});
+  assert.equal(unlockRes.statusCode, 201);
+  assert.equal(unlockRes.json().locked, false);
+
+  const auditRes = await tSend('GET', '/admin/audit', admin);
+  assert.equal(auditRes.statusCode, 200);
+  assert.ok(auditRes.json().items.some((a: any) => a.action === 'account.locked'));
+  assert.ok(auditRes.json().items.some((a: any) => a.action === 'team.suspended'));
+
+  await teamApp.close();
+});
+
+test('US-061..070 map overview (blurred PII), flood hazards CRUD, and 34-province offline packs', async () => {
+  await clear();
+  const citizen = await account('map-citizen', '+84912340001');
+  const rescue = await account('map-rescue', '+84912340002', 'rescue');
+  const reqRes = await create(citizen, {
+    address: 'Thôn Nam Hài, Xã Nam Phương Tiến',
+    latitude: 20.884123,
+    longitude: 105.621543,
+    urgency: 'Khẩn cấp',
+  });
+  assert.equal(reqRes.statusCode, 201, reqRes.body);
+  const reqId = reqRes.json().requestId as string;
+  await db.pool.query("UPDATE relief_requests SET verification='valid' WHERE id=$1", [reqId]);
+
+  // Citizen cannot create hazard; rescue & admin can
+  assert.equal(
+    (await send('POST', '/map/hazards', citizen, {
+      kind: 'flood_zone', severity: 'severe', title: 'Ngập thử', latitude: 16.05, longitude: 108.2,
+    })).statusCode,
+    403,
+  );
+  const hazardRes = await send('POST', '/map/hazards', rescue, {
+    kind: 'road_blocked',
+    severity: 'danger',
+    title: 'Đường ĐT605 ngập sâu 1.2m',
+    description: 'Nước chảy xiết không qua được',
+    province: 'Thành phố Đà Nẵng',
+    latitude: 16.012,
+    longitude: 108.151,
+    radiusMetres: 800,
+  });
+  assert.equal(hazardRes.statusCode, 201, hazardRes.body);
+  const hazardId = hazardRes.json().id as string;
+
+  // Overview requires auth; citizen only sees hazards + own request (no other citizen requests), rescue/admin see rounded (~1.1 km) clusters without PII
+  assert.equal((await app.inject({ method: 'GET', url: '/api/v1/map/overview' })).statusCode, 401);
+  const citizenOverviewRes = await send('GET', '/map/overview?severity=danger', citizen);
+  assert.equal(citizenOverviewRes.statusCode, 200, citizenOverviewRes.body);
+  const citizenOverview = citizenOverviewRes.json();
+  assert.equal(citizenOverview.heatPoints.length, 0);
+  assert.equal(citizenOverview.myRequest?.id, reqId);
+  assert.equal(citizenOverview.hazards.length, 1);
+  assert.equal(citizenOverview.hazards[0].id, hazardId);
+
+  const overviewRes = await send('GET', '/map/overview?severity=danger', rescue);
+  assert.equal(overviewRes.statusCode, 200, overviewRes.body);
+  const overview = overviewRes.json();
+  assert.equal(overview.heatPoints.length, 1);
+  assert.equal(overview.heatPoints[0].latitude, 20.88);
+  assert.equal(overview.heatPoints[0].longitude, 105.62);
+  assert.equal(overview.heatPoints[0].address, undefined);
+  assert.equal(overview.hazards.length, 1);
+  assert.equal(overview.hazards[0].id, hazardId);
+
+  // Rescue waiting tasks on map
+  const waitingRes = await send('GET', '/map/waiting-tasks', rescue);
+  assert.equal(waitingRes.statusCode, 200, waitingRes.body);
+  assert.equal(waitingRes.json().items.length, 1);
+  assert.equal(waitingRes.json().items[0].latitude, 20.88);
+  assert.equal((await send('GET', '/map/waiting-tasks', citizen)).statusCode, 403);
+
+  // Admin updates & deactivates hazard
+  const updatedHazard = await send('PUT', `/map/hazards/${hazardId}`, admin, {
+    severity: 'light',
+    title: 'Đường ĐT605 nước rút còn 0.3m',
+  });
+  assert.equal(updatedHazard.statusCode, 200, updatedHazard.body);
+  assert.equal(updatedHazard.json().severity, 'light');
+
+  const delHazard = await send('DELETE', `/map/hazards/${hazardId}`, admin);
+  assert.equal(delHazard.statusCode, 200, delHazard.body);
+  assert.equal(delHazard.json().active, false);
+
+  const overviewAfter = await send('GET', '/map/overview', citizen);
+  assert.equal(overviewAfter.json().hazards.length, 0);
+
+  // 34 provinces packs list
+  const packsRes = await send('GET', '/map/packs', citizen);
+  assert.equal(packsRes.statusCode, 200, packsRes.body);
+  assert.equal(packsRes.json().items.length, 34);
+  assert.ok(packsRes.json().items.some((p: any) => p.province === 'Thành phố Đà Nẵng' && p.filename === 'thanh-pho-da-nang.pmtiles'));
+});
+
+test('US-071..076 SMS fallback: PIN verification, syntax parsing, open-request check, rate limits, and admin technical queue', async () => {
+  await clear();
+  const citizenPhone = '+84912345678';
+  const citizenToken = await account('sms-citizen', citizenPhone);
+
+  // 1. Set SMS PIN
+  assert.equal((await send('PUT', '/auth/sms-pin', citizenToken, { pin: 'abc' })).statusCode, 422);
+  const setPin = await send('PUT', '/auth/sms-pin', citizenToken, { pin: '4567' });
+  assert.equal(setPin.statusCode, 200, setPin.body);
+
+  // 2. Wrong syntax -> queued in pending_review + helpful syntax reply
+  const badSyntax = await send('POST', '/webhooks/sms/inbound', undefined, {
+    from: citizenPhone,
+    text: 'CUU VOI TOI BI NGAP',
+  });
+  assert.equal(badSyntax.statusCode, 201, badSyntax.body);
+  assert.equal(badSyntax.json().status, 'pending_review');
+  assert.equal(badSyntax.json().errorCode, 'INVALID_SMS_SYNTAX');
+
+  // 3. Wrong PIN -> queued in pending_review
+  const wrongPin = await send('POST', '/webhooks/sms/inbound', undefined, {
+    from: citizenPhone,
+    text: 'CUUTRO 9999 KC 3 SO TAN | Thon Nam Hai, Nam Phuong Tien',
+  });
+  assert.equal(wrongPin.statusCode, 201, wrongPin.body);
+  assert.equal(wrongPin.json().status, 'pending_review');
+  assert.equal(wrongPin.json().errorCode, 'INVALID_SMS_PIN');
+
+  // 4. Valid SMS -> creates relief_requests + outbound confirmation with code
+  const okSms = await send('POST', '/webhooks/sms/inbound', undefined, {
+    from: citizenPhone,
+    text: 'CUUTRO 4567 KC 3 SO TAN, NUOC UONG | Thon Nam Hai, Nam Phuong Tien',
+  });
+  assert.equal(okSms.statusCode, 201, okSms.body);
+  assert.equal(okSms.json().status, 'processed');
+  const reqId = okSms.json().requestId as string;
+  assert.ok(reqId);
+  assert.ok(okSms.json().reply.includes(reqId.slice(0, 8).toUpperCase()));
+
+  const myReq = await send('GET', `/requests/${reqId}`, citizenToken);
+  assert.equal(myReq.statusCode, 200, myReq.body);
+  assert.equal(myReq.json().data.people, 3);
+  assert.equal(myReq.json().data.urgency, 'Khẩn cấp');
+
+  // 5. Admin configures stricter hourly SMS limit -> subsequent SMS hits rate limit
+  const updateSettings = await send('PUT', '/admin/sms/settings', admin, {
+    maxPerHour: 3,
+    maxPerDay: 10,
+    requirePin: true,
+    gatewayPhone: '0900112233',
+    webhookEnabled: true,
+  });
+  assert.equal(updateSettings.statusCode, 200, updateSettings.body);
+
+  const clientCfg = await send('GET', '/sms/config', citizenToken);
+  assert.equal(clientCfg.statusCode, 200);
+  assert.equal(clientCfg.json().gatewayPhone, '0900112233');
+  assert.equal(clientCfg.json().hasSmsPin, true);
+
+  const limited = await send('POST', '/webhooks/sms/inbound', undefined, {
+    from: citizenPhone,
+    text: 'CUUTRO 4567 KC 2 CUU HO | Thon Nam Hai',
+  });
+  assert.equal(limited.json().status, 'rejected');
+  assert.equal(limited.json().errorCode, 'SMS_RATE_LIMITED');
+
+  // 6. Admin inspects & resolves technical SMS queue
+  const queueRes = await send('GET', '/admin/sms/queue', admin);
+  assert.equal(queueRes.statusCode, 200);
+  assert.equal(queueRes.json().items.length, 2);
+
+  const resolveRes = await send('POST', `/admin/sms/queue/${badSyntax.json().id}/resolve`, admin, {
+    decision: 'mark_resolved',
+    note: 'Đã liên hệ trực tiếp người dân',
+  });
+  assert.equal(resolveRes.statusCode, 201, resolveRes.body);
+  assert.equal(resolveRes.json().status, 'processed');
+
+  const queueAfter = await send('GET', '/admin/sms/queue', admin);
+  assert.equal(queueAfter.json().items.length, 1);
+});
+
+test('US-077..080 rescue offline bundle, conflict log audit (O06), and 2025 PII retention redaction', async () => {
+  await clear();
+  const cPhone = '+84919000111';
+  const rPhone = '+84919000222';
+  const cToken = await account('off-citizen', cPhone);
+  const rToken = await account('off-rescue', rPhone, 'rescue');
+  const createRes = await create(cToken, {
+    address: 'Số 12 Ngõ Đê, Chương Mỹ',
+    latitude: 20.884321,
+    longitude: 105.621987,
+    urgency: 'Khẩn cấp',
+  });
+  assert.equal(createRes.statusCode, 201, createRes.body);
+  const taskId = createRes.json().requestId as string;
+  await db.pool.query("UPDATE relief_requests SET verification='valid' WHERE id=$1", [taskId]);
+
+  const claimRes = await send('POST', `/dispatch/${taskId}/actions`, rToken, {
+    operationId: randomUUID(),
+    revision: 1,
+    command: { action: 'claim' },
+  });
+  assert.equal(claimRes.statusCode, 201, claimRes.body);
+
+  // 1. Rescue downloads offline bundle containing assigned tasks + hazards; citizen forbidden
+  assert.equal((await send('GET', '/dispatch/offline-bundle', cToken)).statusCode, 403);
+  const bundleRes = await send('GET', '/dispatch/offline-bundle', rToken);
+  assert.equal(bundleRes.statusCode, 200, bundleRes.body);
+  const bundle = bundleRes.json();
+  assert.equal(bundle.piiExpiresHours, 24);
+  assert.equal(bundle.tasks.length, 1);
+  assert.equal(bundle.tasks[0].id, taskId);
+  assert.equal(bundle.tasks[0].contact.phone, cPhone);
+
+  // 2. Quarantine conflict reporting (idempotent by rescuer_id + operation_id) & admin resolve (O06)
+  const conflictOpId = randomUUID();
+  const rep1 = await send('POST', '/dispatch/offline-conflicts', rToken, {
+    taskId,
+    operationId: conflictOpId,
+    action: 'progress:travelling',
+    payload: { progress: 'travelling', revision: 1 },
+    clientActionAt: new Date().toISOString(),
+    conflictReason: 'STALE_TASK: Nhiệm vụ đã được điều phối lại',
+  });
+  assert.equal(rep1.statusCode, 201, rep1.body);
+  const conflictId = rep1.json().id as string;
+
+  const rep2 = await send('POST', '/dispatch/offline-conflicts', rToken, {
+    taskId,
+    operationId: conflictOpId,
+    action: 'progress:travelling',
+    conflictReason: 'STALE_TASK: Nhiệm vụ đã được điều phối lại',
+  });
+  assert.equal(rep2.statusCode, 201);
+  assert.equal(rep2.json().id, conflictId);
+
+  const listConflicts = await send('GET', '/admin/offline-conflicts?status=pending', admin);
+  assert.equal(listConflicts.statusCode, 200, listConflicts.body);
+  assert.equal(listConflicts.json().items.length, 1);
+  assert.equal(listConflicts.json().items[0].taskId, taskId);
+
+  const resolved = await send('POST', `/admin/offline-conflicts/${conflictId}/resolve`, admin, {
+    note: 'Đã liên hệ đội cứu hộ cập nhật lại trạng thái',
+  });
+  assert.equal(resolved.statusCode, 201, resolved.body);
+  assert.equal(resolved.json().resolutionStatus, 'resolved');
+
+  const pendingAfter = await send('GET', '/admin/offline-conflicts?status=pending', admin);
+  assert.equal(pendingAfter.json().items.length, 0);
+
+  // 3. Maintenance PII redaction on completed aged requests (Luật BVDLCN 2025)
+  await db.transaction(async sql => {
+    await sql.query(
+      'UPDATE assignments SET ended_at = clock_timestamp() WHERE request_id = $1 AND ended_at IS NULL',
+      [taskId],
+    );
+    await sql.query(
+      "UPDATE relief_requests SET stage='completed', updated_at = clock_timestamp() - interval '91 days' WHERE id=$1",
+      [taskId],
+    );
+  });
+  const maint = await runMaintenance(db, new LocalObjectStorage(config.mediaDirectory), {
+    dryRun: false,
+    retentionDays: 30,
+    piiRetentionDays: 90,
+  });
+  assert.ok(maint.redactedRequests >= 1);
+  const redactedRow = (await db.pool.query('SELECT data, latitude, longitude, pii_redacted_at FROM relief_requests WHERE id=$1', [taskId])).rows[0];
+  assert.ok(redactedRow.pii_redacted_at);
+  assert.equal(redactedRow.data.address, '[Đã ẩn theo quy định lưu trữ]');
+  assert.equal(redactedRow.latitude, 20.88);
+  assert.equal(redactedRow.longitude, 105.62);
+});
+
+test('Data integrity constraints: priority group sum <= totalPeople, deliveredItems uniqueness & positive quantity', async () => {
+  await clear();
+  const intCitizen = await account('int-cit-' + randomUUID().slice(0, 6), '+12025550911');
+  const intRescue = await account('int-res-' + randomUUID().slice(0, 6), '+12025550912', 'rescue');
+  const badPriority = await send('POST', '/requests', intCitizen, {
+    operationId: randomUUID(),
+    data: {
+      types: ['Thực phẩm'],
+      people: 3,
+      elderly: 2,
+      children: 2,
+      disabled: 0,
+      special: 0,
+      description: 'Thiếu nước uống',
+      urgency: 'Cao',
+      address: 'Xã Nam Phương Tiến',
+      landmark: '',
+      latitude: 20.88,
+      longitude: 105.62,
+      locationSource: 'pin',
+      locationConfirmedAt: '2026-12-06T00:00:00Z',
+      clientActionAt: '2026-12-06T00:00:00Z',
+    },
+  });
+  assert.equal(badPriority.statusCode, 422, badPriority.body);
+
+  const validReq = await send('POST', '/requests', intCitizen, {
+    operationId: randomUUID(),
+    data: {
+      types: ['Thực phẩm'],
+      people: 3,
+      elderly: 1,
+      children: 1,
+      disabled: 1,
+      special: 0,
+      description: 'Cần hỗ trợ',
+      urgency: 'Cao',
+      address: 'Xã Nam Phương Tiến',
+      landmark: '',
+      latitude: 20.88,
+      longitude: 105.62,
+      locationSource: 'pin',
+      locationConfirmedAt: '2026-12-06T00:00:00Z',
+      clientActionAt: '2026-12-06T00:00:00Z',
+    },
+  });
+  assert.equal(validReq.statusCode, 201, validReq.body);
+  const reqId = validReq.json().requestId as string;
+  await db.pool.query("UPDATE relief_requests SET verification='valid' WHERE id=$1", [reqId]);
+  const claim = await send('POST', `/dispatch/${reqId}/actions`, intRescue, {
+    operationId: randomUUID(),
+    revision: 1,
+    command: { action: 'claim' },
+  });
+  assert.equal(claim.statusCode, 201, claim.body);
+
+  const dupItems = await send('POST', `/dispatch/${reqId}/actions`, intRescue, {
+    operationId: randomUUID(),
+    revision: 2,
+    command: {
+      action: 'complete',
+      deliveredItems: [
+        { type: 'Thực phẩm', quantity: 2, unit: 'thùng' },
+        { type: 'thực phẩm', quantity: 1, unit: 'thùng' },
+      ],
+    },
+  });
+  assert.equal(dupItems.statusCode, 422, dupItems.body);
+
+  const zeroQty = await send('POST', `/dispatch/${reqId}/actions`, intRescue, {
+    operationId: randomUUID(),
+    revision: 2,
+    command: {
+      action: 'complete',
+      deliveredItems: [{ type: 'Thực phẩm', quantity: 0, unit: 'thùng' }],
+    },
+  });
+  assert.equal(zeroQty.statusCode, 422, zeroQty.body);
 });

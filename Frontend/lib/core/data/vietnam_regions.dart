@@ -1,0 +1,94 @@
+/// Danh sách chính thức 34 đơn vị hành chính cấp tỉnh Việt Nam
+/// theo Nghị quyết 202/2025/QH15 (hiệu lực 2025, chính quyền 2 cấp).
+const List<String> vietnamProvinces = [
+  'Thành phố Hà Nội',
+  'Thành phố Hồ Chí Minh',
+  'Thành phố Hải Phòng',
+  'Thành phố Đà Nẵng',
+  'Thành phố Cần Thơ',
+  'Thành phố Huế',
+  'Tỉnh Lai Châu',
+  'Tỉnh Điện Biên',
+  'Tỉnh Sơn La',
+  'Tỉnh Cao Bằng',
+  'Tỉnh Lạng Sơn',
+  'Tỉnh Quảng Ninh',
+  'Tỉnh Thanh Hóa',
+  'Tỉnh Nghệ An',
+  'Tỉnh Hà Tĩnh',
+  'Tỉnh Lào Cai',
+  'Tỉnh Tuyên Quang',
+  'Tỉnh Thái Nguyên',
+  'Tỉnh Phú Thọ',
+  'Tỉnh Bắc Ninh',
+  'Tỉnh Hưng Yên',
+  'Tỉnh Ninh Bình',
+  'Tỉnh Quảng Trị',
+  'Tỉnh Quảng Ngãi',
+  'Tỉnh Gia Lai',
+  'Tỉnh Khánh Hòa',
+  'Tỉnh Lâm Đồng',
+  'Tỉnh Đắk Lắk',
+  'Tỉnh Tây Ninh',
+  'Tỉnh Đồng Nai',
+  'Tỉnh Đồng Tháp',
+  'Tỉnh Vĩnh Long',
+  'Tỉnh An Giang',
+  'Tỉnh Cà Mau',
+];
+
+class ProvinceBounds {
+  const ProvinceBounds({
+    required this.minLat,
+    required this.minLon,
+    required this.maxLat,
+    required this.maxLon,
+  });
+
+  final double minLat;
+  final double minLon;
+  final double maxLat;
+  final double maxLon;
+
+  double get centerLat => (minLat + maxLat) / 2;
+  double get centerLon => (minLon + maxLon) / 2;
+}
+
+/// Khung tọa độ địa lý (bounding box) của 34 tỉnh/thành phố theo NQ 202/2025/QH15
+/// dùng để tải vùng bản đồ ngoại tuyến thật qua MapLibre OfflineManager.
+const Map<String, ProvinceBounds> vietnamProvinceBounds = {
+  'Thành phố Hà Nội': ProvinceBounds(minLat: 20.53, minLon: 105.28, maxLat: 21.39, maxLon: 106.03),
+  'Thành phố Hồ Chí Minh': ProvinceBounds(minLat: 10.32, minLon: 106.35, maxLat: 11.48, maxLon: 107.60),
+  'Thành phố Hải Phòng': ProvinceBounds(minLat: 20.55, minLon: 106.15, maxLat: 21.18, maxLon: 107.12),
+  'Thành phố Đà Nẵng': ProvinceBounds(minLat: 15.20, minLon: 107.20, maxLat: 16.25, maxLon: 108.75),
+  'Thành phố Cần Thơ': ProvinceBounds(minLat: 9.24, minLon: 105.22, maxLat: 10.33, maxLon: 106.30),
+  'Thành phố Huế': ProvinceBounds(minLat: 15.99, minLon: 107.01, maxLat: 16.75, maxLon: 108.19),
+  'Tỉnh Lai Châu': ProvinceBounds(minLat: 21.68, minLon: 102.31, maxLat: 22.82, maxLon: 103.98),
+  'Tỉnh Điện Biên': ProvinceBounds(minLat: 20.90, minLon: 102.14, maxLat: 22.55, maxLon: 103.61),
+  'Tỉnh Sơn La': ProvinceBounds(minLat: 20.66, minLon: 103.18, maxLat: 22.04, maxLon: 105.03),
+  'Tỉnh Cao Bằng': ProvinceBounds(minLat: 22.35, minLon: 105.28, maxLat: 23.12, maxLon: 106.84),
+  'Tỉnh Lạng Sơn': ProvinceBounds(minLat: 21.31, minLon: 106.10, maxLat: 22.46, maxLon: 107.36),
+  'Tỉnh Quảng Ninh': ProvinceBounds(minLat: 20.71, minLon: 106.44, maxLat: 21.67, maxLon: 108.12),
+  'Tỉnh Thanh Hóa': ProvinceBounds(minLat: 19.31, minLon: 104.38, maxLat: 20.67, maxLon: 106.07),
+  'Tỉnh Nghệ An': ProvinceBounds(minLat: 18.55, minLon: 103.87, maxLat: 19.99, maxLon: 105.81),
+  'Tỉnh Hà Tĩnh': ProvinceBounds(minLat: 17.90, minLon: 105.11, maxLat: 18.76, maxLon: 106.51),
+  'Tỉnh Lào Cai': ProvinceBounds(minLat: 21.35, minLon: 103.52, maxLat: 22.84, maxLon: 105.09),
+  'Tỉnh Tuyên Quang': ProvinceBounds(minLat: 21.51, minLon: 104.33, maxLat: 23.39, maxLon: 105.61),
+  'Tỉnh Thái Nguyên': ProvinceBounds(minLat: 21.32, minLon: 105.47, maxLat: 22.74, maxLon: 106.25),
+  'Tỉnh Phú Thọ': ProvinceBounds(minLat: 20.30, minLon: 104.80, maxLat: 21.72, maxLon: 105.82),
+  'Tỉnh Bắc Ninh': ProvinceBounds(minLat: 20.97, minLon: 105.90, maxLat: 21.62, maxLon: 107.04),
+  'Tỉnh Hưng Yên': ProvinceBounds(minLat: 20.30, minLon: 105.89, maxLat: 20.99, maxLon: 106.66),
+  'Tỉnh Ninh Bình': ProvinceBounds(minLat: 19.90, minLon: 105.54, maxLat: 20.70, maxLon: 106.59),
+  'Tỉnh Quảng Trị': ProvinceBounds(minLat: 16.30, minLon: 105.61, maxLat: 18.09, maxLon: 107.43),
+  'Tỉnh Quảng Ngãi': ProvinceBounds(minLat: 13.88, minLon: 107.35, maxLat: 15.43, maxLon: 109.15),
+  'Tỉnh Gia Lai': ProvinceBounds(minLat: 13.03, minLon: 107.34, maxLat: 14.70, maxLon: 109.42),
+  'Tỉnh Khánh Hòa': ProvinceBounds(minLat: 11.30, minLon: 108.55, maxLat: 12.87, maxLon: 109.46),
+  'Tỉnh Lâm Đồng': ProvinceBounds(minLat: 10.55, minLon: 107.18, maxLat: 12.78, maxLon: 109.04),
+  'Tỉnh Đắk Lắk': ProvinceBounds(minLat: 12.16, minLon: 107.48, maxLat: 13.70, maxLon: 109.46),
+  'Tỉnh Tây Ninh': ProvinceBounds(minLat: 10.42, minLon: 105.51, maxLat: 11.78, maxLon: 106.67),
+  'Tỉnh Đồng Nai': ProvinceBounds(minLat: 10.58, minLon: 106.55, maxLat: 12.30, maxLon: 107.60),
+  'Tỉnh Đồng Tháp': ProvinceBounds(minLat: 10.17, minLon: 105.19, maxLat: 10.97, maxLon: 106.79),
+  'Tỉnh Vĩnh Long': ProvinceBounds(minLat: 9.54, minLon: 105.67, maxLat: 10.34, maxLon: 106.79),
+  'Tỉnh An Giang': ProvinceBounds(minLat: 9.45, minLon: 103.85, maxLat: 10.95, maxLon: 105.57),
+  'Tỉnh Cà Mau': ProvinceBounds(minLat: 8.56, minLon: 104.71, maxLat: 9.64, maxLon: 105.85),
+};

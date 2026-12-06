@@ -368,6 +368,16 @@ class _C07MyRequestsScreenState extends State<C07MyRequestsScreen> {
                 ),
               ],
             ),
+            if (item['status'] == RequestStatus.completed) ...[
+              const SizedBox(height: 6),
+              Text(
+                'Đã hoàn thành • Chạm để xem kết quả & phản hồi',
+                style: AppTypography.secondary.copyWith(
+                  color: AppColors.primary,
+                  fontSize: 12,
+                ),
+              ),
+            ],
           ],
         ),
       ),

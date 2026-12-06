@@ -23,6 +23,11 @@ const envSchema = z.object({
   DB_ALLOW_INSECURE: booleanFlag(false),
   TRUST_PROXY: booleanFlag(false),
   DEMO_AUTO_VERIFY: booleanFlag(false),
+  OTP_SENDER_MODE: z.enum(['none', 'console']).default('none'),
+  MAP_PACK_BASE_URL: z.string().trim().default(''),
+  SMS_WEBHOOK_MODE: z.enum(['none', 'simulator', 'webhook']).default('none'),
+  SMS_WEBHOOK_SECRET: z.string().default(''),
+  SMS_GATEWAY_PHONE: z.string().trim().default(''),
 });
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
@@ -30,6 +35,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
   if (value.NODE_ENV === 'production') {
     if (value.DEMO_AUTO_VERIFY) {
       throw new Error('DEMO_AUTO_VERIFY is not allowed in production');
+    }
+    if (value.OTP_SENDER_MODE === 'console') {
+      throw new Error('OTP_SENDER_MODE=console is not allowed in production');
+    }
+    if (value.SMS_WEBHOOK_MODE === 'simulator') {
+      throw new Error('SMS_WEBHOOK_MODE=simulator is not allowed in production');
+    }
+    if (value.SMS_WEBHOOK_MODE === 'webhook' && value.SMS_WEBHOOK_SECRET.length < 16) {
+      throw new Error('SMS_WEBHOOK_SECRET (min 16 chars) is required when SMS_WEBHOOK_MODE=webhook in production');
     }
     if (value.CORS_ORIGINS.split(',').includes('*')) {
       throw new Error('Wildcard CORS is not allowed in production');

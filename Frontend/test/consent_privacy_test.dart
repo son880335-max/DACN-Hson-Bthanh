@@ -17,7 +17,7 @@ void main() {
     expect(find.textContaining('Nghị định 13/2023/NĐ-CP'), findsWidgets);
   });
 
-  testWidgets('C06 ReviewSubmit shows consent checkbox but does NOT block submission when unticked', (tester) async {
+  testWidgets('C06 ReviewSubmit locks submit button until consent checkbox is ticked', (tester) async {
     await tester.pumpWidget(const MaterialApp(
       home: C06RequestWizardStep4ReviewSubmitScreen(
         reliefTypes: ['Thực phẩm'],
@@ -35,32 +35,27 @@ void main() {
     await tester.scrollUntilVisible(checkboxFinder, 200);
     await tester.pumpAndSettle();
 
-    // Verify checkbox and notice exist
+    // Verify checkbox exists
     expect(checkboxFinder, findsOneWidget);
     expect(
       find.textContaining('Tôi đồng ý cung cấp số điện thoại và vị trí'),
       findsOneWidget,
     );
-    expect(
-      find.textContaining('Ưu tiên cứu trợ tính mạng'),
-      findsOneWidget,
-    );
 
-    // Initial state: unticked
+    // Initial state: unticked and submit disabled
     final checkbox = tester.widget<Checkbox>(checkboxFinder);
     expect(checkbox.value, isFalse);
 
-    // Verify submit button is STILL clickable and not disabled
     final submitButton = find.widgetWithText(AppButton, 'Gửi yêu cầu cứu trợ');
     expect(submitButton, findsOneWidget);
-    final buttonWidget = tester.widget<AppButton>(submitButton);
-    expect(buttonWidget.onPressed, isNotNull, reason: 'Must NOT block submission when consent is unticked');
+    expect(tester.widget<AppButton>(submitButton).onPressed, isNull);
 
-    // Tap checkbox to tick
+    // Tap checkbox to tick -> submit becomes enabled
     await tester.tap(checkboxFinder);
     await tester.pumpAndSettle();
 
     final tickedCheckbox = tester.widget<Checkbox>(checkboxFinder);
     expect(tickedCheckbox.value, isTrue);
+    expect(tester.widget<AppButton>(submitButton).onPressed, isNotNull);
   });
 }

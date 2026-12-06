@@ -78,6 +78,24 @@ void main() {
             };
           } else if (r.url.path.endsWith('/requests/$requestId')) {
             body = item();
+          } else if (r.url.path.endsWith('/admin/dashboard')) {
+            body = {
+              'totals': {
+                'totalRequests': 0,
+                'waiting': 0,
+                'pendingVerification': 0,
+                'needsInfo': 0,
+                'active': 0,
+                'travelling': 0,
+                'arrived': 0,
+                'completed': 0,
+                'approvedTeams': 0,
+                'pendingTeams': 0,
+              },
+              'byUrgency': <Json>[],
+              'byArea': <Json>[],
+              'priorityQueue': <Json>[],
+            };
           } else {
             body = {'items': <Json>[], 'nextCursor': null};
           }
@@ -172,6 +190,10 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      final consent = find.byType(Checkbox);
+      await tester.ensureVisible(consent);
+      await tester.tap(consent);
+      await tester.pumpAndSettle();
       final send = find.widgetWithText(AppButton, 'Gửi yêu cầu cứu trợ');
       await tester.ensureVisible(send);
       await tester.tap(send);
@@ -224,7 +246,7 @@ void main() {
           find.text(switch (role) {
             'citizen' => 'Cứu trợ lũ lụt',
             'rescue' => 'Nhiệm vụ chờ nhận',
-            _ => 'Tổng quan cứu trợ (minh họa)',
+            _ => 'Tổng quan cứu trợ',
           }),
           findsOneWidget,
         );
@@ -238,18 +260,9 @@ void main() {
       await reliefRepository.login('+12025550101', 'test', 'rescue');
       final navigator = GlobalKey<NavigatorState>();
       await render(tester, const RescueShellScreen(initialIndex: 2), navigator);
-      final preview = find.widgetWithText(AppButton, 'Xem bản đồ minh họa');
+      final preview = find.widgetWithText(AppButton, 'Mở bản đồ dẫn đường');
       await tester.ensureVisible(preview);
       await tester.tap(preview);
-      await tester.pump();
-      await tester.pump(const Duration(seconds: 2));
-      await tester.pumpAndSettle();
-      await tester.tap(
-        find.descendant(
-          of: find.byType(AlertDialog),
-          matching: find.text('Xem bản đồ minh họa'),
-        ),
-      );
       await tester.pumpAndSettle();
       expect(find.byType(R13RescueNavigationRouteScreen), findsOneWidget);
       await tester.tap(find.byTooltip('Quay lại'));

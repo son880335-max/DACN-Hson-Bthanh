@@ -6,8 +6,12 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:flood_relief_app/core/data/api_client.dart';
 import 'package:flood_relief_app/core/data/relief_repository.dart';
+import 'package:flood_relief_app/core/widgets/app_button.dart';
 import 'package:flood_relief_app/features/auth/screens/a03_citizen_register_screen.dart';
+import 'package:flood_relief_app/features/auth/screens/a04_otp_verification_screen.dart';
+import 'package:flood_relief_app/features/auth/screens/a05_forgot_password_screen.dart';
 import 'package:flood_relief_app/features/auth/screens/a06_change_password_screen.dart';
+import 'package:flood_relief_app/features/admin/screens/m20_admin_settings_screen.dart';
 import 'package:flood_relief_app/features/citizen/screens/c20_profile_screen.dart';
 
 void main() {
@@ -104,7 +108,7 @@ void main() {
     await tester.enterText(find.byType(TextField).at(4), 'pending-user-pass123');
     await tester.tap(find.text('Tiếp tục'));
     await tester.pumpAndSettle();
-    expect(find.text('Xác minh số điện thoại chưa bật ở bản demo.'), findsOneWidget);
+    expect(find.text('Hệ thống xác minh số điện thoại tạm thời chưa sẵn sàng.'), findsOneWidget);
   });
 
   testWidgets('A06ChangePasswordScreen validates and updates password', (tester) async {
@@ -225,5 +229,144 @@ void main() {
 
     expect(find.text('Nguyễn Văn Đã Sửa'), findsOneWidget);
     expect(find.textContaining('Đã cập nhật tên hiển thị'), findsOneWidget);
+  });
+
+  testWidgets('A04OtpVerificationScreen verifies OTP and displays server expiry error', (tester) async {
+    tester.view.physicalSize = const Size(800, 1400);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    var attempt = 0;
+    final mockApi = ApiClient(
+      client: MockClient((request) async {
+        if (request.url.path.endsWith('/auth/verify')) {
+          attempt++;
+          if (attempt == 1) {
+            return http.Response(
+              jsonEncode({'code': 'OTP_EXPIRED', 'message': 'Mã OTP đã hết hạn. Vui lòng yêu cầu gửi lại mã mới.'}),
+              422,
+              headers: {'content-type': 'application/json; charset=utf-8'},
+            );
+          }
+          return http.Response(
+            jsonEncode({'verified': true}),
+            201,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        return http.Response('{}', 200, headers: {'content-type': 'application/json'});
+      }),
+    );
+
+    reliefRepository = ReliefRepository(api: mockApi);
+    await tester.pumpWidget(const MaterialApp(
+      home: A04OtpVerificationScreen(
+        phoneNumber: '+84912345678',
+        nextAction: 'register',
+        initialResendAfterSeconds: 0,
+      ),
+    ));
+
+    for (var i = 0; i < 6; i++) {
+      await tester.enterText(find.byType(TextField).at(i), '${i + 1}');
+    }
+    await tester.tap(find.text('Xác nhận'));
+    await tester.pumpAndSettle();
+    expect(find.text('Mã OTP đã hết hạn. Vui lòng yêu cầu gửi lại mã mới.'), findsWidgets);
+
+    await tester.tap(find.text('Xác nhận'));
+    await tester.pumpAndSettle();
+    expect(attempt, 2);
+  });
+
+  testWidgets('A05ForgotPasswordScreen transitions to A04 and confirms new password', (tester) async {
+    tester.view.physicalSize = const Size(800, 1400);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    String? confirmedBody;
+    final mockApi = ApiClient(
+      client: MockClient((request) async {
+        if (request.url.path.endsWith('/auth/recovery')) {
+          return http.Response(
+            jsonEncode({'accepted': true, 'verification': 'pending', 'resendAfterSeconds': 30}),
+            201,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        if (request.url.path.endsWith('/auth/recovery/confirm')) {
+          confirmedBody = request.body;
+          return http.Response(
+            jsonEncode({'reset': true}),
+            201,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        return http.Response('{}', 200, headers: {'content-type': 'application/json'});
+      }),
+    );
+
+    reliefRepository = ReliefRepository(api: mockApi);
+    await tester.pumpWidget(const MaterialApp(
+      home: A05ForgotPasswordScreen(),
+    ));
+
+    await tester.enterText(find.byType(TextField), '0912345678');
+    await tester.tap(find.text('Gửi mã xác minh'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Nhập mã xác minh'), findsOneWidget);
+    for (var i = 0; i < 6; i++) {
+      await tester.enterText(find.byType(TextField).at(i), '${i + 1}');
+    }
+    await tester.enterText(find.byType(TextField).at(6), 'RecoveredPass123!');
+    await tester.enterText(find.byType(TextField).at(7), 'RecoveredPass123!');
+    final submitBtn = find.widgetWithText(AppButton, 'Đặt lại mật khẩu');
+    await tester.ensureVisible(submitBtn);
+    await tester.tap(submitBtn);
+    await tester.pumpAndSettle();
+
+    expect(confirmedBody, contains('RecoveredPass123!'));
+    expect(confirmedBody, contains('123456'));
+  });
+
+  testWidgets('M20AdminSettingsScreen loads and saves OTP limits', (tester) async {
+    tester.view.physicalSize = const Size(800, 1400);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    String? savedBody;
+    final mockApi = ApiClient(
+      client: MockClient((request) async {
+        if (request.method == 'GET' && request.url.path.endsWith('/admin/settings/otp-limits')) {
+          return http.Response(
+            jsonEncode({
+              'maxSendsPerHour': 5,
+              'maxSendsPerDay': 15,
+              'resendCooldownSeconds': 60,
+              'ttlMinutes': 5,
+              'maxVerifyAttempts': 5,
+            }),
+            200,
+            headers: {'content-type': 'application/json; charset=utf-8'},
+          );
+        }
+        if (request.method == 'PUT' && request.url.path.endsWith('/admin/settings/otp-limits')) {
+          savedBody = request.body;
+          return http.Response(request.body, 200, headers: {'content-type': 'application/json; charset=utf-8'});
+        }
+        return http.Response('{}', 200, headers: {'content-type': 'application/json'});
+      }),
+    );
+
+    reliefRepository = ReliefRepository(api: mockApi);
+    await tester.pumpWidget(const MaterialApp(home: M20AdminSettingsScreen()));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField).at(0), '4');
+    await tester.tap(find.text('Lưu cấu hình OTP'));
+    await tester.pumpAndSettle();
+
+    expect(savedBody, contains('"maxSendsPerHour":4'));
   });
 }

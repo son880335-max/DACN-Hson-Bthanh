@@ -43,14 +43,12 @@ class _C04RequestWizardStep3PhotoScreenState
   late final RequestDraft _draft;
   List<Json> get _photos => _draft.photos;
   List<dynamic> get _uploaded => _draft.values['evidenceIds'] as List;
-  final _photoNoteController = TextEditingController();
   final _picker = ImagePicker();
   bool _capturing = false;
   @override
   void initState() {
     super.initState();
     _draft = widget.draft ?? RequestDraft();
-    _photoNoteController.text = _draft.values['description'];
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _recoverCamera());
     }
@@ -186,7 +184,6 @@ class _C04RequestWizardStep3PhotoScreenState
     }
     setState(() => _capturing = true);
     try {
-      _draft.values['description'] = _photoNoteController.text.trim();
       await reliefRepository.saveDraft(_draft);
       if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
         final permission = await Permission.camera.request();
@@ -254,7 +251,6 @@ class _C04RequestWizardStep3PhotoScreenState
 
   Future<void> _navigateNext() async {
     if (_capturing) return;
-    _draft.values['description'] = _photoNoteController.text.trim();
     final error = _draft.validate();
     if (error != null) {
       showFailure(context, error);
@@ -272,7 +268,7 @@ class _C04RequestWizardStep3PhotoScreenState
             address: widget.address,
             landmark: widget.landmark,
             photosCount: _photos.length + _uploaded.length,
-            photoNote: _photoNoteController.text,
+            photoNote: (_draft.values['description'] ?? '').toString(),
             draft: _draft,
           ),
         ),
@@ -280,12 +276,6 @@ class _C04RequestWizardStep3PhotoScreenState
     } catch (error) {
       if (mounted) showFailure(context, error);
     }
-  }
-
-  @override
-  void dispose() {
-    _photoNoteController.dispose();
-    super.dispose();
   }
 
   @override
@@ -298,7 +288,6 @@ class _C04RequestWizardStep3PhotoScreenState
         actions: [
           TextButton(
             onPressed: () async {
-              _draft.values['description'] = _photoNoteController.text.trim();
               try {
                 await reliefRepository.saveDraft(_draft);
                 if (context.mounted) showDraftSaved(context);
@@ -407,155 +396,123 @@ class _C04RequestWizardStep3PhotoScreenState
                         ),
                       ),
                     ),
-                    const SizedBox(height: 24),
-
-                    Text(
-                      'Ảnh đính kèm (${_photos.length + _uploaded.length})',
-                      style: AppTypography.sectionTitle,
-                    ),
-                    const SizedBox(height: 12),
-
-                    if (_uploaded.isNotEmpty)
-                      Wrap(
-                        spacing: 12,
-                        runSpacing: 12,
-                        children: [
-                          for (final id in _uploaded.toList())
-                            Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                RemoteEvidencePreview(id: id),
-                                TextButton(
-                                  onPressed: _capturing
-                                      ? null
-                                      : () async {
-                                          final previous = _uploaded.toList();
-                                          _uploaded.remove(id);
-                                          try {
-                                            await reliefRepository.saveDraft(
-                                              _draft,
-                                            );
-                                            if (mounted) setState(() {});
-                                          } catch (error) {
-                                            _uploaded
-                                              ..clear()
-                                              ..addAll(previous);
-                                            if (context.mounted) {
-                                              showFailure(context, error);
+                    if (_photos.isNotEmpty || _uploaded.isNotEmpty) ...[
+                      const SizedBox(height: 24),
+                      Text(
+                        'Ảnh đính kèm (${_photos.length + _uploaded.length})',
+                        style: AppTypography.sectionTitle,
+                      ),
+                      const SizedBox(height: 12),
+                      if (_uploaded.isNotEmpty)
+                        Wrap(
+                          spacing: 12,
+                          runSpacing: 12,
+                          children: [
+                            for (final id in _uploaded.toList())
+                              Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  RemoteEvidencePreview(id: id),
+                                  TextButton(
+                                    onPressed: _capturing
+                                        ? null
+                                        : () async {
+                                            final previous = _uploaded.toList();
+                                            _uploaded.remove(id);
+                                            try {
+                                              await reliefRepository.saveDraft(
+                                                _draft,
+                                              );
+                                              if (mounted) setState(() {});
+                                            } catch (error) {
+                                              _uploaded
+                                                ..clear()
+                                                ..addAll(previous);
+                                              if (context.mounted) {
+                                                showFailure(context, error);
+                                              }
                                             }
-                                          }
-                                        },
-                                  child: const Text('Bỏ ảnh này'),
-                                ),
-                              ],
-                            ),
-                        ],
-                      ),
-                    if (_photos.isEmpty && _uploaded.isEmpty)
-                      Container(
-                        padding: const EdgeInsets.all(16),
-                        decoration: BoxDecoration(
-                          color: AppColors.surfaceContainerLow,
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: Text(
-                          'Chưa có ảnh. Chọn Tiếp tục để xem lại yêu cầu.',
-                          style: AppTypography.secondary,
-                        ),
-                      )
-                    else
-                      ListView.separated(
-                        shrinkWrap: true,
-                        physics: const NeverScrollableScrollPhysics(),
-                        itemCount: _photos.length,
-                        separatorBuilder: (_, __) => const SizedBox(height: 12),
-                        itemBuilder: (context, index) {
-                          return Container(
-                            padding: const EdgeInsets.all(12),
-                            decoration: BoxDecoration(
-                              color: AppColors.surface,
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(color: AppColors.borderSubtle),
-                            ),
-                            child: Row(
-                              children: [
-                                Container(
-                                  width: 52,
-                                  height: 52,
-                                  decoration: BoxDecoration(
-                                    color: AppColors.surfaceContainerHigh,
-                                    borderRadius: BorderRadius.circular(8),
+                                          },
+                                    child: const Text('Bỏ ảnh này'),
                                   ),
-                                  child: LocalEvidencePreview(
-                                    photo: _photos[index],
-                                  ),
+                                ],
+                              ),
+                          ],
+                        ),
+                      if (_photos.isNotEmpty)
+                        ListView.separated(
+                          shrinkWrap: true,
+                          physics: const NeverScrollableScrollPhysics(),
+                          itemCount: _photos.length,
+                          separatorBuilder: (_, __) =>
+                              const SizedBox(height: 12),
+                          itemBuilder: (context, index) {
+                            return Container(
+                              padding: const EdgeInsets.all(12),
+                              decoration: BoxDecoration(
+                                color: AppColors.surface,
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: AppColors.borderSubtle,
                                 ),
-                                const SizedBox(width: 12),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        'Ảnh ${index + 1}',
-                                        style: AppTypography.bodyMedium,
-                                      ),
-                                      const SizedBox(height: 2),
-                                      Text(
-                                        '${formatTimestamp(_photos[index]['capturedAt'], seconds: true)} • ${_photos[index]['latitude'] == null ? 'Chưa có tọa độ tham chiếu' : 'Có tọa độ tham chiếu'}',
-                                        style: AppTypography.secondary.copyWith(
-                                          fontSize: 14,
+                              ),
+                              child: Row(
+                                children: [
+                                  Container(
+                                    width: 52,
+                                    height: 52,
+                                    decoration: BoxDecoration(
+                                      color: AppColors.surfaceContainerHigh,
+                                      borderRadius: BorderRadius.circular(8),
+                                    ),
+                                    child: LocalEvidencePreview(
+                                      photo: _photos[index],
+                                    ),
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          'Ảnh ${index + 1}',
+                                          style: AppTypography.bodyMedium,
                                         ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                IconButton(
-                                  icon: const Icon(Icons.replay),
-                                  onPressed: _capturing
-                                      ? null
-                                      : () => _capturePhoto(
-                                          replacing: _photos[index],
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          '${formatTimestamp(_photos[index]['capturedAt'], seconds: true)} • ${_photos[index]['latitude'] == null ? 'Chưa có tọa độ tham chiếu' : 'Có tọa độ tham chiếu'}',
+                                          style: AppTypography.secondary
+                                              .copyWith(fontSize: 14),
                                         ),
-                                  tooltip: 'Chụp lại ảnh',
-                                ),
-                                IconButton(
-                                  icon: const Icon(
-                                    Icons.delete_outline,
-                                    color: AppColors.danger,
+                                      ],
+                                    ),
                                   ),
-                                  onPressed: _capturing
-                                      ? null
-                                      : () => _removePhoto(index),
-                                  tooltip: 'Xóa ảnh',
-                                ),
-                              ],
-                            ),
-                          );
-                        },
-                      ),
-
-                    const SizedBox(height: 24),
-                    Text(
-                      'Mô tả tình trạng hiện tại',
-                      style: AppTypography.sectionTitle,
-                    ),
-                    const SizedBox(height: 8),
-                    TextField(
-                      controller: _photoNoteController,
-                      maxLength: 4000,
-                      maxLines: 3,
-                      style: AppTypography.body,
-                      decoration: InputDecoration(
-                        filled: true,
-                        fillColor: AppColors.surface,
-                        hintText: 'Mô tả tình trạng cần hỗ trợ',
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(12),
-                          borderSide: const BorderSide(color: AppColors.border),
+                                  IconButton(
+                                    icon: const Icon(Icons.replay),
+                                    onPressed: _capturing
+                                        ? null
+                                        : () => _capturePhoto(
+                                            replacing: _photos[index],
+                                          ),
+                                    tooltip: 'Chụp lại ảnh',
+                                  ),
+                                  IconButton(
+                                    icon: const Icon(
+                                      Icons.delete_outline,
+                                      color: AppColors.danger,
+                                    ),
+                                    onPressed: _capturing
+                                        ? null
+                                        : () => _removePhoto(index),
+                                    tooltip: 'Xóa ảnh',
+                                  ),
+                                ],
+                              ),
+                            );
+                          },
                         ),
-                      ),
-                    ),
+                    ],
                     const SizedBox(height: 24),
                   ],
                 ),
@@ -573,20 +530,9 @@ class _C04RequestWizardStep3PhotoScreenState
             color: AppColors.surface,
             border: Border(top: BorderSide(color: AppColors.borderSubtle)),
           ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              AppButton(
-                text: 'Xem lại yêu cầu',
-                onPressed: _capturing ? null : _navigateNext,
-              ),
-              const SizedBox(height: 8),
-              AppButton(
-                text: 'Tiếp tục không thêm ảnh',
-                variant: AppButtonVariant.secondary,
-                onPressed: _capturing ? null : _navigateNext,
-              ),
-            ],
+          child: AppButton(
+            text: 'Tiếp tục',
+            onPressed: _capturing ? null : _navigateNext,
           ),
         ),
       ),

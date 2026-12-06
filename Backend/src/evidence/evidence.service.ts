@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import sharp from 'sharp';
 import { z } from 'zod';
-import { Actor, requireRole } from '../auth/auth.service.js';
+import { Actor } from '../auth/auth.service.js';
 import { AppConfig } from '../common/config.js';
 import { Database } from '../common/database.js';
 import { ApiError } from '../common/errors.js';
@@ -12,6 +12,7 @@ import { ObjectStorage } from './storage.js';
 const metadataSchema = z.object({ operationId: z.string().uuid(), capturedAt: z.string().datetime({ offset: true }),
   latitude: z.number().finite().min(-90).max(90).nullable().default(null),
   longitude: z.number().finite().min(-180).max(180).nullable().default(null),
+  kind: z.enum(['request', 'completion']).optional(),
 }).strict().refine(v => (v.latitude === null) === (v.longitude === null), 'GPS ảnh cần đủ hai tọa độ hoặc để trống.');
 sharp.cache({ memory: 32, files: 0, items: 20 });
 sharp.concurrency(2);
@@ -20,7 +21,10 @@ export class EvidenceService {
   constructor(private readonly db: Database, private readonly operations: Operations,
     private readonly requests: RequestsService, private readonly storage: ObjectStorage, private readonly config: AppConfig) {}
   async upload(actor: Actor, bytes: Buffer, metadata: unknown) {
-    requireRole(actor, 'citizen');
+    if (actor.role !== 'citizen' && actor.role !== 'rescue') {
+      throw new ApiError(403, 'FORBIDDEN', 'Bạn không có quyền thực hiện thao tác này.');
+    }
+    const kind = actor.role === 'rescue' ? 'completion' : 'request';
     const data = metadataSchema.parse(metadata);
     if (!bytes.length || bytes.length > this.config.MAX_IMAGE_BYTES) {
       throw new ApiError(413, 'IMAGE_TOO_LARGE', 'Ảnh vượt giới hạn xử lý. Bạn có thể gửi yêu cầu không có ảnh.');
@@ -50,20 +54,20 @@ export class EvidenceService {
       const key = id + '.jpg';
       await this.storage.put(key, image);
       await this.storage.put(id + '.thumb.jpg', thumbnail);
-      await sql.query(`INSERT INTO evidence(id,owner_id,storage_key,sha256,byte_length,captured_at,latitude,longitude,thumbnail_sha256)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, [id, actor.id, key, createHash('sha256').update(image).digest('hex'),
-        image.length, data.capturedAt, data.latitude, data.longitude,createHash('sha256').update(thumbnail).digest('hex')]);
-      return { id, byteLength: image.length, capturedAt: data.capturedAt, latitude: data.latitude, longitude: data.longitude };
+      await sql.query(`INSERT INTO evidence(id,owner_id,storage_key,sha256,byte_length,captured_at,latitude,longitude,thumbnail_sha256,kind)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, [id, actor.id, key, createHash('sha256').update(image).digest('hex'),
+        image.length, data.capturedAt, data.latitude, data.longitude,createHash('sha256').update(thumbnail).digest('hex'), kind]);
+      return { id, kind, byteLength: image.length, capturedAt: data.capturedAt, latitude: data.latitude, longitude: data.longitude };
     });
   }
   async read(actor: Actor, id: string, thumbnail: boolean, ifNoneMatch?: string) {
     z.string().uuid().parse(id);
-    const result = await this.db.pool.query('SELECT id,owner_id,request_id,storage_key,sha256,thumbnail_sha256 FROM evidence WHERE id=$1', [id]);
+    const result = await this.db.pool.query('SELECT id,owner_id,request_id,kind,storage_key,sha256,thumbnail_sha256 FROM evidence WHERE id=$1', [id]);
     const row = result.rows[0];
     if (!row) throw new ApiError(404, 'EVIDENCE_NOT_FOUND', 'Không tìm thấy ảnh.');
     if (row.owner_id !== actor.id) {
       if (!row.request_id) throw new ApiError(404, 'EVIDENCE_NOT_FOUND', 'Không tìm thấy ảnh.');
-      await this.requests.canReadPrivate(actor, row.request_id);
+      await this.requests.canReadPrivate(actor, row.request_id, undefined, { allowHistoricalRescue: row.kind === 'completion' });
     }
     const expected=thumbnail?row.thumbnail_sha256:row.sha256;
     const etag=expected?'"'+expected+'"':null;

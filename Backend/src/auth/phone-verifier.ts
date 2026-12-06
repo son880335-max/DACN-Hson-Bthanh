@@ -1,8 +1,18 @@
 import { Database } from '../common/database.js';
 import { ApiError } from '../common/errors.js';
 
+export type OtpPurpose = 'register' | 'reset_password';
+
+export interface OtpDelivery {
+  phone: string;
+  purpose: OtpPurpose;
+  code: string;
+  expiresAt: Date;
+}
+
 export interface PhoneVerifier {
   start(accountId: string, phone: string): Promise<'verified' | 'pending'>;
+  sendOtp?(delivery: OtpDelivery): Promise<void>;
 }
 
 export class AutoVerifyPhoneVerifier implements PhoneVerifier {
@@ -13,6 +23,19 @@ export class AutoVerifyPhoneVerifier implements PhoneVerifier {
       [accountId]
     );
     return 'verified';
+  }
+}
+
+export class ConsoleOtpPhoneVerifier implements PhoneVerifier {
+  constructor(private readonly onSend?: (delivery: OtpDelivery) => void) {}
+  async start(_accountId: string, _phone: string): Promise<'verified' | 'pending'> {
+    return 'pending';
+  }
+  async sendOtp(delivery: OtpDelivery): Promise<void> {
+    console.info(
+      `[DEV OTP] phone=${delivery.phone} purpose=${delivery.purpose} code=${delivery.code} expiresAt=${delivery.expiresAt.toISOString()}`
+    );
+    this.onSend?.(delivery);
   }
 }
 

@@ -6,8 +6,10 @@ import '../../../core/widgets/sync_status.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../core/widgets/app_header.dart';
+import '../../../core/widgets/support_contact.dart';
 import '../../auth/screens/a01_role_selection_screen.dart';
 import '../../auth/screens/a06_change_password_screen.dart';
+import 'c15_sms_request_screen.dart';
 import 'c21_data_privacy_screen.dart';
 
 class C20ProfileScreen extends StatefulWidget {
@@ -18,13 +20,73 @@ class C20ProfileScreen extends StatefulWidget {
 }
 
 class _C20ProfileScreenState extends State<C20ProfileScreen> {
+  bool _requestUpdates = true;
+  bool _needsInfoAlerts = true;
+  bool _taskChanges = true;
   bool _floodAlertsEnabled = true;
-  bool _smsFallbackEnabled = true;
+  bool _savingPrefs = false;
 
   @override
   void initState() {
     super.initState();
     reliefRepository.addListener(_onRepoChanged);
+    _loadNotificationPrefs();
+  }
+
+  Future<void> _loadNotificationPrefs() async {
+    if (!reliefRepository.signedIn) return;
+    try {
+      final prefs = await reliefRepository.getNotificationPreferences();
+      if (!mounted) return;
+      setState(() {
+        _requestUpdates = prefs['requestUpdates'] != false;
+        _needsInfoAlerts = prefs['needsInfoAlerts'] != false;
+        _taskChanges = prefs['taskChanges'] != false;
+        _floodAlertsEnabled = prefs['floodAlerts'] != false;
+      });
+    } catch (_) {
+      // Giữ giá trị mặc định nếu ngoại tuyến.
+    }
+  }
+
+  Future<void> _updatePref({
+    bool? requestUpdates,
+    bool? needsInfoAlerts,
+    bool? taskChanges,
+    bool? floodAlerts,
+  }) async {
+    final prev = (
+      _requestUpdates,
+      _needsInfoAlerts,
+      _taskChanges,
+      _floodAlertsEnabled,
+    );
+    setState(() {
+      if (requestUpdates != null) _requestUpdates = requestUpdates;
+      if (needsInfoAlerts != null) _needsInfoAlerts = needsInfoAlerts;
+      if (taskChanges != null) _taskChanges = taskChanges;
+      if (floodAlerts != null) _floodAlertsEnabled = floodAlerts;
+      _savingPrefs = true;
+    });
+    try {
+      await reliefRepository.updateNotificationPreferences({
+        'requestUpdates': _requestUpdates,
+        'needsInfoAlerts': _needsInfoAlerts,
+        'taskChanges': _taskChanges,
+        'floodAlerts': _floodAlertsEnabled,
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _requestUpdates = prev.$1;
+        _needsInfoAlerts = prev.$2;
+        _taskChanges = prev.$3;
+        _floodAlertsEnabled = prev.$4;
+      });
+      showFailure(context, e);
+    } finally {
+      if (mounted) setState(() => _savingPrefs = false);
+    }
   }
 
   @override
@@ -37,66 +99,36 @@ class _C20ProfileScreenState extends State<C20ProfileScreen> {
     if (mounted) setState(() {});
   }
 
-  void _showEditNameDialog() {
-    final controller = TextEditingController(
-      text: reliefRepository.account?['displayName'] ?? '',
-    );
-    showDialog(
+  Future<void> _showEditNameDialog() async {
+    final updated = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: AppColors.surface,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Text('Đổi tên hiển thị', style: AppTypography.cardTitle),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          decoration: const InputDecoration(
-            hintText: 'Nhập tên hiển thị mới (2-80 ký tự)',
-            labelText: 'Họ và tên',
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: Text(
-              'Hủy',
-              style: AppTypography.button.copyWith(
-                color: AppColors.textSecondary,
-              ),
-            ),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.primary,
-              foregroundColor: AppColors.onPrimary,
-            ),
-            onPressed: () async {
-              final newName = controller.text.trim();
-              if (newName.length < 2 || newName.length > 80) {
-                showFailure(ctx, 'Tên hiển thị phải từ 2 đến 80 ký tự.');
-                return;
-              }
-              try {
-                await reliefRepository.updateProfile(newName);
-                if (!mounted || !ctx.mounted) return;
-                Navigator.of(ctx).pop();
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(
-                    content: Text('Đã cập nhật tên hiển thị thành công.'),
-                    backgroundColor: AppColors.primary,
-                  ),
-                );
-              } on ApiFailure catch (e) {
-                if (ctx.mounted) showFailure(ctx, e.message);
-              } catch (_) {
-                if (ctx.mounted) showFailure(ctx, 'Cập nhật tên không thành công.');
-              }
-            },
-            child: const Text('Lưu'),
-          ),
-        ],
+      builder: (_) => _EditNameDialog(
+        initialName: reliefRepository.account?['displayName'] ?? '',
       ),
     );
+    if (updated == true && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Đã cập nhật tên hiển thị thành công.'),
+          backgroundColor: AppColors.primary,
+        ),
+      );
+    }
+  }
+
+  Future<void> _showSmsPinDialog() async {
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (_) => const _SmsPinDialog(),
+    );
+    if (saved == true && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Đã lưu mã PIN SMS cứu trợ.'),
+          backgroundColor: AppColors.primary,
+        ),
+      );
+    }
   }
 
   void _logout() {
@@ -245,32 +277,106 @@ class _C20ProfileScreenState extends State<C20ProfileScreen> {
                   children: [
                     SwitchListTile(
                       title: Text(
-                        'Nhận cảnh báo mực nước lũ',
+                        'Cập nhật trạng thái yêu cầu',
                         style: AppTypography.bodyMedium,
                       ),
                       subtitle: Text(
-                        'Thông báo khi có báo động lũ cấp 2, cấp 3 trên sông',
+                        'Khi có đội tiếp nhận, đang di chuyển, đến nơi hoặc hoàn thành',
                         style: AppTypography.secondary,
                       ),
-                      value: _floodAlertsEnabled,
-                      activeColor: AppColors.primary,
-                      onChanged: (val) =>
-                          setState(() => _floodAlertsEnabled = val),
+                      value: _requestUpdates,
+                      activeThumbColor: AppColors.primary,
+                      onChanged: _savingPrefs
+                          ? null
+                          : (val) => _updatePref(requestUpdates: val),
                     ),
                     const Divider(height: 1, color: AppColors.borderSubtle),
                     SwitchListTile(
                       title: Text(
-                        'Tự động chuyển chế độ SMS',
+                        'Cảnh báo cần bổ sung thông tin',
                         style: AppTypography.bodyMedium,
                       ),
                       subtitle: Text(
-                        'Chưa hỗ trợ tự gửi tin nhắn khi mất mạng',
+                        'Thông báo ngay khi quản trị viên cần thêm thông tin xác minh',
                         style: AppTypography.secondary,
                       ),
-                      value: _smsFallbackEnabled,
-                      activeColor: AppColors.primary,
-                      onChanged: (val) =>
-                          setState(() => _smsFallbackEnabled = val),
+                      value: _needsInfoAlerts,
+                      activeThumbColor: AppColors.primary,
+                      onChanged: _savingPrefs
+                          ? null
+                          : (val) => _updatePref(needsInfoAlerts: val),
+                    ),
+                    const Divider(height: 1, color: AppColors.borderSubtle),
+                    SwitchListTile(
+                      title: Text(
+                        'Thay đổi quan trọng về nhiệm vụ',
+                        style: AppTypography.bodyMedium,
+                      ),
+                      subtitle: Text(
+                        'Thông báo khi nhiệm vụ được điều phối hoặc chuyển đội',
+                        style: AppTypography.secondary,
+                      ),
+                      value: _taskChanges,
+                      activeThumbColor: AppColors.primary,
+                      onChanged: _savingPrefs
+                          ? null
+                          : (val) => _updatePref(taskChanges: val),
+                    ),
+                    const Divider(height: 1, color: AppColors.borderSubtle),
+                    SwitchListTile(
+                      title: Text(
+                        'Nhận cảnh báo ngập lụt',
+                        style: AppTypography.bodyMedium,
+                      ),
+                      subtitle: Text(
+                        'Thông báo khi có cảnh báo mực nước hoặc điểm ngập mới',
+                        style: AppTypography.secondary,
+                      ),
+                      value: _floodAlertsEnabled,
+                      activeThumbColor: AppColors.primary,
+                      onChanged: _savingPrefs
+                          ? null
+                          : (val) => _updatePref(floodAlerts: val),
+                    ),
+                    const Divider(height: 1, color: AppColors.borderSubtle),
+                    ListTile(
+                      leading: const Icon(
+                        Icons.sms_outlined,
+                        color: AppColors.primary,
+                      ),
+                      title: Text(
+                        'Gửi yêu cầu cứu trợ qua SMS',
+                        style: AppTypography.bodyMedium,
+                      ),
+                      subtitle: Text(
+                        'Soạn tin nhắn theo cú pháp chuẩn khi mất Internet',
+                        style: AppTypography.secondary,
+                      ),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => const C15SmsRequestScreen(),
+                          ),
+                        );
+                      },
+                    ),
+                    const Divider(height: 1, color: AppColors.borderSubtle),
+                    ListTile(
+                      leading: const Icon(
+                        Icons.pin_outlined,
+                        color: AppColors.primary,
+                      ),
+                      title: Text(
+                        'Thiết lập mã PIN SMS cứu trợ',
+                        style: AppTypography.bodyMedium,
+                      ),
+                      subtitle: Text(
+                        'Dùng xác thực khi gửi yêu cầu qua SMS không có mạng',
+                        style: AppTypography.secondary,
+                      ),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: _showSmsPinDialog,
                     ),
                   ],
                 ),
@@ -299,14 +405,42 @@ class _C20ProfileScreenState extends State<C20ProfileScreen> {
                       ),
                       trailing: const Icon(Icons.chevron_right),
                       onTap: () {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text(
-                              'Hướng dẫn an toàn chưa có sẵn trong ứng dụng.',
+                        showDialog<void>(
+                          context: context,
+                          builder: (ctx) => AlertDialog(
+                            title: const Text('Kỹ năng an toàn mùa lũ'),
+                            content: const Text(
+                              '1. Ngắt cầu dao điện và khóa van gas khi nước bắt đầu tràn vào nhà.\n'
+                              '2. Chuẩn bị nước sạch, thực phẩm khô, đèn pin, thuốc cơ bản và giấy tờ bọc kín.\n'
+                              '3. Di chuyển sớm lên vị trí cao hơn, không lội qua vùng nước chảy xiết.\n'
+                              '4. Khẩn cấp gọi 112 (cứu nạn) hoặc 114 (cứu hộ) và gửi yêu cầu qua app/SMS.',
                             ),
+                            actions: [
+                              TextButton(
+                                onPressed: () => Navigator.pop(ctx),
+                                child: const Text('Đã hiểu'),
+                              ),
+                            ],
                           ),
                         );
                       },
+                    ),
+                    const Divider(height: 1, color: AppColors.borderSubtle),
+                    ListTile(
+                      leading: const Icon(
+                        Icons.email_outlined,
+                        color: AppColors.primary,
+                      ),
+                      title: Text(
+                        'Liên hệ góp ý / Báo lỗi kỹ thuật',
+                        style: AppTypography.bodyMedium,
+                      ),
+                      subtitle: Text(
+                        teamSupportEmail,
+                        style: AppTypography.secondary,
+                      ),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: () => showSupportEmailDialog(context),
                     ),
                     const Divider(height: 1, color: AppColors.borderSubtle),
                     ListTile(
@@ -386,6 +520,143 @@ class _C20ProfileScreenState extends State<C20ProfileScreen> {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _EditNameDialog extends StatefulWidget {
+  const _EditNameDialog({required this.initialName});
+  final String initialName;
+
+  @override
+  State<_EditNameDialog> createState() => _EditNameDialogState();
+}
+
+class _EditNameDialogState extends State<_EditNameDialog> {
+  late final TextEditingController _controller = TextEditingController(
+    text: widget.initialName,
+  );
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: AppColors.surface,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      title: Text('Đổi tên hiển thị', style: AppTypography.cardTitle),
+      content: TextField(
+        controller: _controller,
+        autofocus: true,
+        decoration: const InputDecoration(
+          hintText: 'Nhập tên hiển thị mới (2-80 ký tự)',
+          labelText: 'Họ và tên',
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(false),
+          child: Text(
+            'Hủy',
+            style: AppTypography.button.copyWith(color: AppColors.textSecondary),
+          ),
+        ),
+        ElevatedButton(
+          style: ElevatedButton.styleFrom(
+            backgroundColor: AppColors.primary,
+            foregroundColor: AppColors.onPrimary,
+          ),
+          onPressed: () async {
+            final newName = _controller.text.trim();
+            if (newName.length < 2 || newName.length > 80) {
+              showFailure(context, 'Tên hiển thị phải từ 2 đến 80 ký tự.');
+              return;
+            }
+            try {
+              await reliefRepository.updateProfile(newName);
+              if (context.mounted) Navigator.of(context).pop(true);
+            } on ApiFailure catch (e) {
+              if (context.mounted) showFailure(context, e.message);
+            } catch (_) {
+              if (context.mounted) {
+                showFailure(context, 'Cập nhật tên không thành công.');
+              }
+            }
+          },
+          child: const Text('Lưu'),
+        ),
+      ],
+    );
+  }
+}
+
+class _SmsPinDialog extends StatefulWidget {
+  const _SmsPinDialog();
+
+  @override
+  State<_SmsPinDialog> createState() => _SmsPinDialogState();
+}
+
+class _SmsPinDialogState extends State<_SmsPinDialog> {
+  final _pinCtrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _pinCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text('Thiết lập mã PIN SMS', style: AppTypography.cardTitle),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Mã PIN gồm 4–6 chữ số để xác thực khi bạn gửi tin nhắn SMS cứu trợ lúc mất Internet.',
+            style: AppTypography.secondary,
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _pinCtrl,
+            keyboardType: TextInputType.number,
+            maxLength: 6,
+            obscureText: true,
+            decoration: const InputDecoration(
+              labelText: 'Mã PIN mới (4–6 số)',
+              counterText: '',
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context, false),
+          child: const Text('Hủy'),
+        ),
+        ElevatedButton(
+          onPressed: () async {
+            final pin = _pinCtrl.text.trim();
+            if (!RegExp(r'^\d{4,6}$').hasMatch(pin)) {
+              showFailure(context, 'Mã PIN phải gồm 4 đến 6 chữ số.');
+              return;
+            }
+            try {
+              await reliefRepository.setSmsPin(pin);
+              if (context.mounted) Navigator.pop(context, true);
+            } on ApiFailure catch (e) {
+              if (context.mounted) showFailure(context, e.message);
+            }
+          },
+          child: const Text('Lưu mã PIN'),
+        ),
+      ],
     );
   }
 }

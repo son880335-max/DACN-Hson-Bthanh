@@ -1,15 +1,38 @@
-import 'package:flutter/material.dart';
+import 'dart:async';
+import 'dart:io' show Platform;
 
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import '../../../core/data/api_client.dart';
+import '../../../core/data/relief_repository.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../core/widgets/app_button.dart';
 import '../../../core/widgets/app_header.dart';
-import 'r21_complete_task_screen.dart';
+import '../../../core/widgets/sync_status.dart';
+import '../../../core/widgets/vietnam_map_widget.dart';
 
 class R13RescueNavigationRouteScreen extends StatefulWidget {
+  final String taskId;
+  final String address;
+  final double? targetLat;
+  final double? targetLon;
+  final String? offlinePmtilesPath;
   final List<Map<String, dynamic>> tasks;
 
-  const R13RescueNavigationRouteScreen({super.key, required this.tasks});
+  const R13RescueNavigationRouteScreen({
+    super.key,
+    this.taskId = '',
+    this.address = '',
+    this.targetLat,
+    this.targetLon,
+    this.offlinePmtilesPath,
+    this.tasks = const [],
+  });
 
   @override
   State<R13RescueNavigationRouteScreen> createState() =>
@@ -18,294 +41,227 @@ class R13RescueNavigationRouteScreen extends StatefulWidget {
 
 class _R13RescueNavigationRouteScreenState
     extends State<R13RescueNavigationRouteScreen> {
-  int _currentStepIndex = 0;
-  final Set<int> _completedStepIndices = {};
+  double? _originLat;
+  double? _originLon;
+  double? _destLat;
+  double? _destLon;
+  String _address = '';
+  List<MapHazardPoint> _hazards = [];
+  bool _loading = true;
 
-  void _markCurrentStepCompleted() {
-    setState(() {
-      _completedStepIndices.add(_currentStepIndex);
-      if (_currentStepIndex < widget.tasks.length - 1) {
-        _currentStepIndex++;
-      }
-    });
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        backgroundColor: AppColors.success,
-        content: Text(
-          'Đã hoàn tất hỗ trợ tại điểm ${widget.tasks[_currentStepIndex]['id']}! Đang chuyển lộ trình sang điểm tiếp theo.',
-        ),
-      ),
-    );
+  @override
+  void initState() {
+    super.initState();
+    _destLat = widget.targetLat;
+    _destLon = widget.targetLon;
+    _address = widget.address;
+    if (_address.isEmpty && widget.tasks.isNotEmpty) {
+      _address = (widget.tasks.first['address'] ?? '').toString();
+    }
+    _load();
   }
 
-  void _finishAllRoute() {
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => R21CompleteTaskScreen(
-          taskId: widget.tasks.length == 1
-              ? (widget.tasks.first['id'] as String)
-              : 'LỘ TRÌNH NGOẠI TUYẾN (${widget.tasks.length} ĐIỂM)',
+  Future<void> _load() async {
+    setState(() => _loading = true);
+    try {
+      if ((_destLat == null || _destLon == null) && widget.taskId.isNotEmpty) {
+        final detail = await reliefRepository.dispatchDetail(widget.taskId);
+        final loc = detail['location'] as Map?;
+        _destLat = (loc?['latitude'] as num?)?.toDouble();
+        _destLon = (loc?['longitude'] as num?)?.toDouble();
+        _address = (detail['data']?['address'] ?? _address).toString();
+      }
+      final overview = await reliefRepository.mapOverview();
+      final rawHazards = (overview['hazards'] as List? ?? []);
+      _hazards = rawHazards
+          .map((e) => Map<String, dynamic>.from(e as Map))
+          .map(
+            (h) => MapHazardPoint(
+              id: h['id'].toString(),
+              latitude: (h['latitude'] as num).toDouble(),
+              longitude: (h['longitude'] as num).toDouble(),
+              severity: (h['severity'] ?? 'severe').toString(),
+              kind: (h['kind'] ?? 'flood_zone').toString(),
+              title: (h['title'] ?? '').toString(),
+              radiusMetres: (h['radiusMetres'] as num?)?.toInt() ?? 500,
+            ),
+          )
+          .toList();
+    } catch (_) {
+      // Keep offline fallback if network is unavailable.
+    }
+
+    if (mounted) setState(() => _loading = false);
+    if (!kIsWeb && !Platform.environment.containsKey('FLUTTER_TEST')) {
+      unawaited(_fetchOriginGps());
+    }
+  }
+
+  Future<void> _fetchOriginGps() async {
+    try {
+      final pos = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          timeLimit: Duration(seconds: 5),
         ),
+      );
+      if (!mounted) return;
+      setState(() {
+        _originLat = pos.latitude;
+        _originLon = pos.longitude;
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _openGoogleMaps() async {
+    if (_destLat == null || _destLon == null) {
+      showFailure(context, 'Chưa có tọa độ điểm đến để mở chỉ đường.');
+      return;
+    }
+    final agreed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Mở dẫn đường Google Maps'),
+        content: Text(
+          'Lưu ý an toàn: Google Maps không phản ánh các đoạn đường ngập sâu hoặc tắc nghẽn do lũ (${_hazards.length} cảnh báo hiện có trong vùng). Luôn đối chiếu cảnh báo ngập trong ứng dụng khi di chuyển.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Quay lại'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Mở Google Maps'),
+          ),
+        ],
       ),
     );
+    if (agreed != true) return;
+    final url = Uri.parse(
+      'https://www.google.com/maps/dir/?api=1&destination=$_destLat,$_destLon&travelmode=driving',
+    );
+    try {
+      var opened = await launchUrl(url, mode: LaunchMode.externalApplication);
+      if (!opened) {
+        opened = await launchUrl(url, mode: LaunchMode.platformDefault);
+      }
+      if (!opened && mounted) {
+        await Clipboard.setData(ClipboardData(text: '$_destLat,$_destLon'));
+        if (!mounted) return;
+        showFailure(
+          context,
+          'Không mở được Google Maps trên thiết bị này. Đã sao chép tọa độ $_destLat, $_destLon.',
+        );
+      }
+    } catch (_) {
+      await Clipboard.setData(ClipboardData(text: '$_destLat,$_destLon'));
+      if (mounted) {
+        showFailure(
+          context,
+          'Thiết bị chưa có ứng dụng bản đồ. Đã sao chép tọa độ $_destLat, $_destLon.',
+        );
+      }
+    }
+  }
+
+  Future<void> _reportRoadblock() async {
+    final result = await showDialog<({String title, String desc})>(
+      context: context,
+      builder: (_) => const _RoadblockDialog(),
+    );
+    if (result == null || !mounted) return;
+    final lat = _originLat ?? _destLat;
+    final lon = _originLon ?? _destLon;
+    if (lat == null || lon == null || result.title.length < 2) {
+      showFailure(context, 'Thiếu tên đường hoặc tọa độ để gửi cảnh báo.');
+      return;
+    }
+    try {
+      await reliefRepository.createHazard({
+        'kind': 'road_blocked',
+        'severity': 'danger',
+        'title': result.title,
+        'description': result.desc,
+        'latitude': lat,
+        'longitude': lon,
+      });
+      await _load();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Đã gửi cảnh báo đường tắc cho các đội khác.'),
+            backgroundColor: AppColors.primary,
+          ),
+        );
+      }
+    } on ApiFailure catch (e) {
+      if (mounted) showFailure(context, e.message);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final currentTask = widget.tasks[_currentStepIndex];
-    final isLastStep = _currentStepIndex == widget.tasks.length - 1;
-    final allFinished = _completedStepIndices.length == widget.tasks.length;
+    final markers = <MapMarkerPoint>[
+      if (_originLat != null && _originLon != null)
+        MapMarkerPoint(
+          id: 'origin',
+          latitude: _originLat!,
+          longitude: _originLon!,
+          label: 'Vị trí xuất phát',
+          colorHex: '#0284C7',
+          radius: 9,
+        ),
+      if (_destLat != null && _destLon != null)
+        MapMarkerPoint(
+          id: 'dest',
+          latitude: _destLat!,
+          longitude: _destLon!,
+          label: 'Điểm cần cứu trợ',
+          colorHex: '#DC2626',
+          radius: 10,
+        ),
+    ];
+
+    final route = <List<double>>[
+      if (_originLat != null &&
+          _originLon != null &&
+          _destLat != null &&
+          _destLon != null) ...[
+        [_originLat!, _originLon!],
+        [_destLat!, _destLon!],
+      ],
+    ];
 
     return Scaffold(
       backgroundColor: AppColors.canvas,
       appBar: AppHeader(
-        title: widget.tasks.length > 1
-            ? 'Dẫn đường ngoại tuyến (${widget.tasks.length} điểm)'
-            : 'Dẫn đường đến ${widget.tasks.first['id']}',
+        title: 'Hành trình cứu trợ',
         showBackButton: true,
         onBack: () => Navigator.of(context).pop(),
       ),
       body: SafeArea(
         child: Column(
           children: [
-            // Offline Status Bar
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-              color: const Color(0xFF1E293B),
-              child: Row(
-                children: [
-                  Container(
-                    width: 8,
-                    height: 8,
-                    decoration: const BoxDecoration(
-                      color: Color(0xFF10B981),
-                      shape: BoxShape.circle,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'Bản đồ minh họa, không dùng để dẫn đường',
-                      style: AppTypography.secondary.copyWith(
-                        color: const Color(0xFFE2E8F0),
-                        fontSize: 12,
-                      ),
-                    ),
-                  ),
-                  Text(
-                    'Dữ liệu mẫu',
-                    style: AppTypography.secondaryMedium.copyWith(
-                      color: const Color(0xFF93C5FD),
-                      fontSize: 12,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-
-            // Waypoints Step Tab Header
-            Container(
-              color: AppColors.surface,
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-              child: Row(
-                children: List.generate(widget.tasks.length, (index) {
-                  final isDone = _completedStepIndices.contains(index);
-                  final isCurrent = index == _currentStepIndex;
-                  return Expanded(
-                    child: InkWell(
-                      onTap: () => setState(() => _currentStepIndex = index),
-                      child: Container(
-                        margin: const EdgeInsets.symmetric(horizontal: 4),
-                        padding: const EdgeInsets.symmetric(vertical: 8),
-                        decoration: BoxDecoration(
-                          color: isCurrent
-                              ? AppColors.primaryContainer
-                              : isDone
-                              ? AppColors.successContainer
-                              : AppColors.surfaceContainerLow,
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(
-                            color: isCurrent
-                                ? AppColors.primary
-                                : isDone
-                                ? AppColors.success
-                                : AppColors.borderSubtle,
-                            width: isCurrent ? 2 : 1,
-                          ),
-                        ),
-                        child: Column(
-                          children: [
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                if (isDone)
-                                  const Icon(
-                                    Icons.check_circle,
-                                    size: 14,
-                                    color: AppColors.success,
-                                  )
-                                else
-                                  Text(
-                                    '${index + 1}',
-                                    style: AppTypography.chip.copyWith(
-                                      fontSize: 13,
-                                      color: isCurrent
-                                          ? AppColors.primaryDark
-                                          : AppColors.textSecondary,
-                                    ),
-                                  ),
-                              ],
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              widget.tasks[index]['id'] as String,
-                              style: AppTypography.secondary.copyWith(
-                                fontSize: 11,
-                                fontWeight: FontWeight.bold,
-                              ),
-                              maxLines: 1,
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  );
-                }),
-              ),
-            ),
-            const Divider(height: 1, color: AppColors.borderSubtle),
-
-            // Main Content: Map & Turn-by-turn guidance
+            if (_loading) const LinearProgressIndicator(),
             Expanded(
               child: SingleChildScrollView(
-                padding: const EdgeInsets.all(16),
+                padding: const EdgeInsets.all(20),
                 child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    // Turn Guidance Banner
-                    Container(
-                      padding: const EdgeInsets.all(16),
-                      decoration: BoxDecoration(
-                        color: AppColors.primary,
-                        borderRadius: BorderRadius.circular(16),
-                      ),
-                      child: Row(
-                        children: [
-                          Container(
-                            width: 52,
-                            height: 52,
-                            decoration: BoxDecoration(
-                              color: Colors.white.withOpacity(0.2),
-                              shape: BoxShape.circle,
-                            ),
-                            child: const Icon(
-                              Icons.navigation,
-                              color: Colors.white,
-                              size: 30,
-                            ),
-                          ),
-                          const SizedBox(width: 14),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  'Khoảng cách: ${currentTask['distance']}',
-                                  style: AppTypography.cardTitle.copyWith(
-                                    color: Colors.white,
-                                  ),
-                                ),
-                                const SizedBox(height: 2),
-                                Text(
-                                  'Hướng Tây Bắc 315° • Lái thuyền thẳng theo trục đê ngập',
-                                  style: AppTypography.secondary.copyWith(
-                                    color: Colors.white.withOpacity(0.9),
-                                    fontSize: 13,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
+                    VietnamMapWidget(
+                      height: 310,
+                      centerLat: _destLat ?? _originLat ?? 16.0,
+                      centerLon: _destLon ?? _originLon ?? 107.5,
+                      zoom: _destLat != null ? 13.5 : 5.5,
+                      offlinePmtilesPath: widget.offlinePmtilesPath,
+                      markers: markers,
+                      hazards: _hazards,
+                      routePoints: route,
                     ),
                     const SizedBox(height: 16),
-
-                    // Navigation Map Canvas
                     Container(
-                      height: 220,
-                      width: double.infinity,
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFCFE1DE),
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(color: AppColors.border),
-                      ),
-                      child: Stack(
-                        children: [
-                          Positioned.fill(
-                            child: CustomPaint(
-                              painter: _OfflineRouteMapPainter(
-                                currentIndex: _currentStepIndex,
-                                totalSteps: widget.tasks.length,
-                              ),
-                            ),
-                          ),
-                          Positioned(
-                            top: 12,
-                            left: 12,
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 4,
-                              ),
-                              decoration: BoxDecoration(
-                                color: Colors.white.withOpacity(0.9),
-                                borderRadius: BorderRadius.circular(6),
-                              ),
-                              child: Text(
-                                'Tọa độ: ${currentTask['gps']}',
-                                style: AppTypography.secondary.copyWith(
-                                  fontSize: 12,
-                                ),
-                              ),
-                            ),
-                          ),
-                          Positioned(
-                            bottom: 12,
-                            right: 12,
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 4,
-                              ),
-                              decoration: BoxDecoration(
-                                color: AppColors.dangerContainer,
-                                borderRadius: BorderRadius.circular(6),
-                                border: Border.all(color: AppColors.danger),
-                              ),
-                              child: Text(
-                                'Tránh xoáy nước cống tràn',
-                                style: AppTypography.secondary.copyWith(
-                                  color: AppColors.danger,
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-
-                    // Current Citizen Information Card
-                    Text(
-                      'Điểm cứu trợ hiện tại: ${currentTask['id']}',
-                      style: AppTypography.sectionTitle,
-                    ),
-                    const SizedBox(height: 8),
-                    Container(
-                      padding: const EdgeInsets.all(16),
+                      padding: const EdgeInsets.all(14),
                       decoration: BoxDecoration(
                         color: AppColors.surface,
                         borderRadius: BorderRadius.circular(14),
@@ -314,97 +270,39 @@ class _R13RescueNavigationRouteScreenState
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Row(
-                            children: [
-                              const CircleAvatar(
-                                radius: 22,
-                                backgroundColor: AppColors.primaryContainer,
-                                child: Icon(
-                                  Icons.person,
-                                  color: AppColors.primaryDark,
-                                ),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      '${currentTask['citizen']} (${currentTask['people']} người)',
-                                      style: AppTypography.cardTitle,
-                                    ),
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      'SĐT liên hệ: ${currentTask['phone']}',
-                                      style: AppTypography.secondaryMedium,
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ),
-                          const Divider(
-                            height: 20,
-                            color: AppColors.borderSubtle,
-                          ),
-                          _buildDetailRow(
-                            'Địa chỉ:',
-                            currentTask['address'] as String,
+                          Text('Điểm đến cứu trợ', style: AppTypography.cardTitle),
+                          const SizedBox(height: 6),
+                          if (_address.isNotEmpty)
+                            Text(_address, style: AppTypography.body),
+                          Text(
+                            _destLat != null && _destLon != null
+                                ? 'Tọa độ: ${_destLat!.toStringAsFixed(5)}, ${_destLon!.toStringAsFixed(5)}'
+                                : 'Chưa có tọa độ điểm đến.',
+                            style: AppTypography.secondary,
                           ),
                           const SizedBox(height: 6),
-                          _buildDetailRow(
-                            'Nhu cầu:',
-                            currentTask['needs'] as String,
-                            isHighlight: true,
-                          ),
-                          const SizedBox(height: 6),
-                          _buildDetailRow(
-                            'Mốc nhận diện:',
-                            currentTask['notes'] as String,
+                          Text(
+                            'Cảnh báo ngập/tắc đang hiệu lực: ${_hazards.length}',
+                            style: AppTypography.secondary,
                           ),
                         ],
                       ),
                     ),
-                    const SizedBox(height: 24),
+                    const SizedBox(height: 16),
+                    AppButton(
+                      text: 'Mở chỉ đường Google Maps',
+                      icon: Icons.directions,
+                      onPressed: _openGoogleMaps,
+                    ),
+                    const SizedBox(height: 12),
+                    AppButton(
+                      text: 'Báo đoạn đường ngập sâu / tắc',
+                      icon: Icons.warning_amber_outlined,
+                      variant: AppButtonVariant.secondary,
+                      onPressed: _reportRoadblock,
+                    ),
                   ],
                 ),
-              ),
-            ),
-
-            // Bottom Navigation Actions
-            Container(
-              padding: const EdgeInsets.all(16),
-              decoration: const BoxDecoration(
-                color: AppColors.surface,
-                border: Border(top: BorderSide(color: AppColors.borderSubtle)),
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (!allFinished) ...[
-                    AppButton(
-                      text: 'Đã hoàn tất hỗ trợ điểm này',
-                      icon: Icons.check_circle,
-                      onPressed: _markCurrentStepCompleted,
-                    ),
-                    const SizedBox(height: 8),
-                  ],
-                  if (!isLastStep) ...[
-                    AppButton(
-                      text:
-                          'Chuyển sang điểm tiếp theo (${_currentStepIndex + 2}/${widget.tasks.length})',
-                      variant: AppButtonVariant.secondary,
-                      onPressed: () => setState(() => _currentStepIndex++),
-                    ),
-                  ] else ...[
-                    AppButton(
-                      text: 'Xem biểu mẫu kết quả',
-                      icon: Icons.assignment_turned_in,
-                      variant: AppButtonVariant.primary,
-                      onPressed: _finishAllRoute,
-                    ),
-                  ],
-                ],
               ),
             ),
           ],
@@ -412,74 +310,57 @@ class _R13RescueNavigationRouteScreenState
       ),
     );
   }
+}
 
-  Widget _buildDetailRow(
-    String label,
-    String value, {
-    bool isHighlight = false,
-  }) {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        SizedBox(
-          width: 100,
-          child: Text(label, style: AppTypography.secondaryMedium),
-        ),
-        Expanded(
-          child: Text(
-            value,
-            style: isHighlight
-                ? AppTypography.bodyMedium.copyWith(
-                    color: AppColors.danger,
-                    fontWeight: FontWeight.w600,
-                  )
-                : AppTypography.bodyMedium,
+class _RoadblockDialog extends StatefulWidget {
+  const _RoadblockDialog();
+
+  @override
+  State<_RoadblockDialog> createState() => _RoadblockDialogState();
+}
+
+class _RoadblockDialogState extends State<_RoadblockDialog> {
+  final _titleCtrl = TextEditingController();
+  final _descCtrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _titleCtrl.dispose();
+    _descCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Báo đoạn đường ngập sâu / tắc'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextField(
+            controller: _titleCtrl,
+            decoration: const InputDecoration(labelText: 'Tên tuyến đường / vị trí'),
           ),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _descCtrl,
+            decoration: const InputDecoration(labelText: 'Mức độ ngập / cản trở'),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Hủy'),
+        ),
+        ElevatedButton(
+          onPressed: () => Navigator.pop(context, (
+            title: _titleCtrl.text.trim(),
+            desc: _descCtrl.text.trim(),
+          )),
+          child: const Text('Gửi cảnh báo'),
         ),
       ],
     );
   }
-}
-
-class _OfflineRouteMapPainter extends CustomPainter {
-  final int currentIndex;
-  final int totalSteps;
-
-  _OfflineRouteMapPainter({
-    required this.currentIndex,
-    required this.totalSteps,
-  });
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    // Water background line
-    final routePaint = Paint()
-      ..color = const Color(0xFF0284C7)
-      ..strokeWidth = 4
-      ..style = PaintingStyle.stroke;
-
-    final path = Path()
-      ..moveTo(size.width * 0.15, size.height * 0.75)
-      ..lineTo(size.width * 0.45, size.height * 0.45)
-      ..lineTo(size.width * 0.8, size.height * 0.25);
-    canvas.drawPath(path, routePaint);
-
-    // Points
-    final points = [
-      Offset(size.width * 0.15, size.height * 0.75),
-      Offset(size.width * 0.45, size.height * 0.45),
-      Offset(size.width * 0.8, size.height * 0.25),
-    ];
-
-    for (int i = 0; i < points.length && i < totalSteps; i++) {
-      final isCurrent = i == currentIndex;
-      final pointPaint = Paint()
-        ..color = isCurrent ? const Color(0xFFA32626) : const Color(0xFF176B64)
-        ..style = PaintingStyle.fill;
-      canvas.drawCircle(points[i], isCurrent ? 14 : 10, pointPaint);
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => true;
 }

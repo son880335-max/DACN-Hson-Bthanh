@@ -24,6 +24,14 @@ class _A06ChangePasswordScreenState extends State<A06ChangePasswordScreen> {
   bool _obscureNew = true;
   bool _isLoading = false;
 
+  @override
+  void dispose() {
+    _currentPasswordController.dispose();
+    _newPasswordController.dispose();
+    _confirmPasswordController.dispose();
+    super.dispose();
+  }
+
   Future<void> _handleChangePassword() async {
     final current = _currentPasswordController.text;
     final newPass = _newPasswordController.text;

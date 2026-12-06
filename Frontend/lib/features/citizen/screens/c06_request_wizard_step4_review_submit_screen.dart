@@ -241,70 +241,21 @@ class _C06RequestWizardStep4ReviewSubmitScreenState
                         borderRadius: BorderRadius.circular(12),
                         border: Border.all(color: AppColors.borderSubtle),
                       ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Checkbox(
-                                value: _consentAgreed,
-                                activeColor: AppColors.primary,
-                                onChanged: (val) =>
-                                    setState(() => _consentAgreed = val ?? false),
-                              ),
-                              Expanded(
-                                child: Padding(
-                                  padding: const EdgeInsets.only(top: 8),
-                                  child: Text(
-                                    'Tôi đồng ý cung cấp số điện thoại và vị trí để đội cứu hộ tiếp cận hỗ trợ khẩn cấp.',
-                                    style: AppTypography.secondaryMedium,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          Padding(
-                            padding: const EdgeInsets.only(
-                              left: 12,
-                              right: 12,
-                              bottom: 4,
-                            ),
-                            child: Text(
-                              'Ưu tiên cứu trợ tính mạng: Bạn vẫn có thể gửi đơn cứu trợ bình thường ngay cả khi chưa tick đồng ý.',
-                              style: AppTypography.secondary.copyWith(
-                                fontSize: 12,
-                                color: AppColors.textSecondary,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-
-                    // Warning notice
-                    Container(
-                      padding: const EdgeInsets.all(16),
-                      decoration: BoxDecoration(
-                        color: AppColors.warningContainer,
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: AppColors.warningBorder),
-                      ),
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Icon(
-                            Icons.info_outline,
-                            color: AppColors.warning,
-                            size: 24,
+                          Checkbox(
+                            value: _consentAgreed,
+                            activeColor: AppColors.primary,
+                            onChanged: (val) =>
+                                setState(() => _consentAgreed = val ?? false),
                           ),
-                          const SizedBox(width: 12),
                           Expanded(
-                            child: Text(
-                              'Thông tin đúng với tình trạng hiện tại giúp đội cứu hộ chuẩn bị hỗ trợ phù hợp.',
-                              style: AppTypography.secondaryMedium.copyWith(
-                                color: AppColors.warning,
+                            child: Padding(
+                              padding: const EdgeInsets.only(top: 8),
+                              child: Text(
+                                'Tôi đồng ý cung cấp số điện thoại và vị trí để đội cứu hộ tiếp cận hỗ trợ khẩn cấp.',
+                                style: AppTypography.secondaryMedium,
                               ),
                             ),
                           ),
@@ -333,7 +284,7 @@ class _C06RequestWizardStep4ReviewSubmitScreenState
                         ? 'Gửi yêu cầu cứu trợ'
                         : 'Lưu thay đổi yêu cầu',
                     isLoading: _isSubmitting,
-                    onPressed: _submitRequest,
+                    onPressed: _consentAgreed ? _submitRequest : null,
                   ),
                   const SizedBox(height: 8),
                   AppButton(

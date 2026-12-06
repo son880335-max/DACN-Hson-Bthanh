@@ -25,7 +25,15 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
   );
   Vault? _vault;
   Json? account;
+  List<String> reliefTypes = List<String>.from(RequestDraft.defaultReliefTypes);
+  List<String> urgencyLevels = List<String>.from(RequestDraft.defaultUrgencyLevels);
   List<Json> items = [], notices = [], operations = [];
+  List<Json> rescueOfflineTasks = [],
+      rescueOfflineHazards = [],
+      rescueOutbox = [],
+      rescueConflicts = [];
+  DateTime? rescueBundleSyncedAt;
+  final List<Json> _memoryRescueOutbox = [], _memoryRescueConflicts = [];
   RequestDraft? draft;
   String? lastError, nextCursor;
   bool loading = false;
@@ -97,8 +105,35 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
     notices = _jsonList((await _read('notices'))?['items']);
     final saved = await _read('draft');
     draft = saved == null ? null : RequestDraft.fromJson(saved);
+    final cachedCatalogs = await _read('catalogs');
+    if (cachedCatalogs != null) {
+      _applyCatalogs(cachedCatalogs);
+    }
     await _loadOperations();
+    await _loadRescueOfflineState();
     notifyListeners();
+  }
+
+  void _applyCatalogs(Json catalog) {
+    final rt = (catalog['reliefTypes'] as List?)?.map((e) => e.toString()).toList();
+    final ul = (catalog['urgencyLevels'] as List?)?.map((e) => e.toString()).toList();
+    if (rt != null && rt.isNotEmpty) reliefTypes = rt;
+    if (ul != null && ul.isNotEmpty) urgencyLevels = ul;
+  }
+
+  Future<void> loadCatalogs() async {
+    if (!signedIn) return;
+    try {
+      final result = await api.json('GET', '/catalogs');
+      _applyCatalogs(result);
+      await _write('catalogs', {
+        'reliefTypes': reliefTypes,
+        'urgencyLevels': urgencyLevels,
+      });
+      notifyListeners();
+    } catch (_) {
+      // Giữ danh mục đã lưu/mặc định khi ngoại tuyến.
+    }
   }
 
   List<Json> _jsonList(dynamic value) =>
@@ -146,14 +181,27 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
     api.token = null;
     _sessionEpoch++;
     loading = false;
+    final wasRescue = account?['role'] == 'rescue';
     account = null;
+    if (wasRescue) {
+      await _vault?.remove('rescue_bundle').catchError((_) {});
+    }
     await _vault?.close();
     _vault = null;
     items = [];
     notices = [];
     operations = [];
+    rescueOfflineTasks = [];
+    rescueOfflineHazards = [];
+    rescueOutbox = [];
+    rescueConflicts = [];
+    rescueBundleSyncedAt = null;
+    _memoryRescueOutbox.clear();
+    _memoryRescueConflicts.clear();
     draft = null;
     lastError = null;
+    reliefTypes = List<String>.from(RequestDraft.defaultReliefTypes);
+    urgencyLevels = List<String>.from(RequestDraft.defaultUrgencyLevels);
     notifyListeners();
   }
 
@@ -170,6 +218,683 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
         'displayName': displayName.trim(),
         'password': password,
       },
+    );
+    return Map<String, dynamic>.from(result);
+  }
+
+  Future<void> verifyOtp(String phone, String otp) async {
+    await api.json(
+      'POST',
+      '/auth/verify',
+      body: {'phone': phone.trim(), 'otp': otp.trim()},
+    );
+  }
+
+  Future<Map<String, dynamic>> resendOtp(String phone, String purpose) async {
+    final result = await api.json(
+      'POST',
+      '/auth/otp/resend',
+      body: {'phone': phone.trim(), 'purpose': purpose},
+    );
+    return Map<String, dynamic>.from(result);
+  }
+
+  Future<Map<String, dynamic>> requestPasswordRecovery(String phone) async {
+    final result = await api.json(
+      'POST',
+      '/auth/recovery',
+      body: {'phone': phone.trim()},
+    );
+    return Map<String, dynamic>.from(result);
+  }
+
+  Future<void> confirmPasswordRecovery(
+    String phone,
+    String otp,
+    String newPassword,
+  ) async {
+    await api.json(
+      'POST',
+      '/auth/recovery/confirm',
+      body: {
+        'phone': phone.trim(),
+        'otp': otp.trim(),
+        'newPassword': newPassword,
+      },
+    );
+  }
+
+  Future<Map<String, dynamic>> getOtpLimits() async {
+    final result = await api.json('GET', '/admin/settings/otp-limits');
+    return Map<String, dynamic>.from(result);
+  }
+
+  Future<Map<String, dynamic>> updateOtpLimits(
+    Map<String, int> limits,
+  ) async {
+    final result = await api.json(
+      'PUT',
+      '/admin/settings/otp-limits',
+      body: limits,
+    );
+    return Map<String, dynamic>.from(result);
+  }
+
+  Future<Map<String, dynamic>> registerTeam(Map<String, dynamic> payload) async {
+    final result = await api.json('POST', '/teams/register', body: payload);
+    return Map<String, dynamic>.from(result);
+  }
+
+  Future<Map<String, dynamic>> getMyTeam() async {
+    final result = await api.json('GET', '/teams/me');
+    return Map<String, dynamic>.from(result);
+  }
+
+  Future<Map<String, dynamic>> updateMyTeam(Map<String, dynamic> payload) async {
+    final result = await api.json('PUT', '/teams/me', body: payload);
+    if (account != null && result['teamName'] != null) {
+      account!['displayName'] = result['teamName'];
+      notifyListeners();
+    }
+    return Map<String, dynamic>.from(result);
+  }
+
+  Future<Map<String, dynamic>> uploadTeamDocument({
+    required String title,
+    required String filename,
+    Uint8List? bytes,
+    String? filePath,
+  }) async {
+    final result = await api.uploadTeamDocument(
+      title: title,
+      filename: filename,
+      bytes: bytes,
+      filePath: filePath,
+    );
+    return Map<String, dynamic>.from(result);
+  }
+
+  Future<void> deleteTeamDocument(String docId) async {
+    await api.json('DELETE', '/teams/me/documents/$docId');
+  }
+
+  Future<Uint8List> downloadTeamDocument(String docId) =>
+      api.downloadTeamDocument(docId);
+
+  Future<List<Map<String, dynamic>>> adminListTeams({String? status}) async {
+    final query = status == null ? '' : '?status=${Uri.encodeQueryComponent(status)}';
+    final result = await api.json('GET', '/admin/teams$query');
+    return _jsonList(result['items']);
+  }
+
+  Future<Map<String, dynamic>> adminGetTeam(String teamId) async {
+    final result = await api.json('GET', '/admin/teams/$teamId');
+    return Map<String, dynamic>.from(result);
+  }
+
+  Future<Map<String, dynamic>> adminReviewTeam(
+    String teamId,
+    String decision,
+    String reason,
+  ) async {
+    final result = await api.json(
+      'POST',
+      '/admin/teams/$teamId/review',
+      body: {'decision': decision, 'reason': reason.trim()},
+    );
+    return Map<String, dynamic>.from(result);
+  }
+
+  Future<List<Map<String, dynamic>>> adminListAccounts({
+    String? search,
+    String? role,
+  }) async {
+    final params = <String>[];
+    if (search != null && search.trim().isNotEmpty) {
+      params.add('search=${Uri.encodeQueryComponent(search.trim())}');
+    }
+    if (role != null && role.isNotEmpty) {
+      params.add('role=${Uri.encodeQueryComponent(role)}');
+    }
+    final query = params.isEmpty ? '' : '?${params.join('&')}';
+    final result = await api.json('GET', '/admin/accounts$query');
+    return _jsonList(result['items']);
+  }
+
+  Future<void> adminLockAccount(String id, String reason) async {
+    await api.json(
+      'POST',
+      '/admin/accounts/$id/lock',
+      body: {'reason': reason.trim()},
+    );
+  }
+
+  Future<void> adminUnlockAccount(String id) async {
+    await api.json('POST', '/admin/accounts/$id/unlock', body: {});
+  }
+
+  Future<List<Map<String, dynamic>>> adminListAudit({
+    String? action,
+    int limit = 50,
+  }) async {
+    final params = <String>['limit=$limit'];
+    if (action != null && action.trim().isNotEmpty) {
+      params.add('action=${Uri.encodeQueryComponent(action.trim())}');
+    }
+    final result = await api.json('GET', '/admin/audit?${params.join('&')}');
+    return _jsonList(result['items']);
+  }
+
+  Future<void> adminUpdatePermissions(
+    String accountId,
+    List<String> permissions, {
+    String reason = '',
+  }) async {
+    await api.json(
+      'PUT',
+      '/admin/accounts/$accountId/permissions',
+      body: {'permissions': permissions, 'reason': reason.trim()},
+    );
+  }
+
+  Future<Map<String, dynamic>> getAdminDashboard() async {
+    final result = await api.json('GET', '/admin/dashboard');
+    return Map<String, dynamic>.from(result);
+  }
+
+  Future<Map<String, dynamic>> getAdminStatistics({int? days}) async {
+    final query = days == null ? '' : '?days=$days';
+    final result = await api.json('GET', '/admin/statistics$query');
+    return Map<String, dynamic>.from(result);
+  }
+
+  Future<String> exportAdminReport({required String format, int? days}) async {
+    final params = <String>['format=${Uri.encodeQueryComponent(format)}'];
+    if (days != null) params.add('days=$days');
+    return api.rawText('GET', '/admin/reports/export?${params.join('&')}');
+  }
+
+  Future<Map<String, dynamic>> adminUpdateCatalogs({
+    required List<String> reliefTypes,
+    required List<String> urgencyLevels,
+  }) async {
+    final result = await api.json(
+      'PUT',
+      '/admin/catalogs',
+      body: {'reliefTypes': reliefTypes, 'urgencyLevels': urgencyLevels},
+    );
+    _applyCatalogs(result);
+    await _write('catalogs', {
+      'reliefTypes': this.reliefTypes,
+      'urgencyLevels': this.urgencyLevels,
+    });
+    notifyListeners();
+    return Map<String, dynamic>.from(result);
+  }
+
+  Future<Map<String, dynamic>> getNotificationPreferences() async {
+    final result = await api.json('GET', '/auth/notification-preferences');
+    return Map<String, dynamic>.from(result);
+  }
+
+  Future<Map<String, dynamic>> updateNotificationPreferences(
+    Map<String, bool> preferences,
+  ) async {
+    final result = await api.json(
+      'PUT',
+      '/auth/notification-preferences',
+      body: preferences,
+    );
+    return Map<String, dynamic>.from(result);
+  }
+
+  Future<Map<String, dynamic>> submitFeedback(
+    String requestId, {
+    required bool confirmedReceived,
+    int? rating,
+    String comment = '',
+  }) async {
+    final result = await api.json(
+      'POST',
+      '/requests/$requestId/feedback',
+      body: {
+        'confirmedReceived': confirmedReceived,
+        if (rating != null) 'rating': rating,
+        'comment': comment.trim(),
+      },
+    );
+    return Map<String, dynamic>.from(result);
+  }
+
+  Future<Map<String, dynamic>> uploadCompletionEvidence(
+    Uint8List bytes, {
+    DateTime? capturedAt,
+    double? latitude,
+    double? longitude,
+  }) async {
+    return api.upload(bytes, {
+      'operationId': operationUuid.v4(),
+      'capturedAt': (capturedAt ?? DateTime.now()).toUtc().toIso8601String(),
+      'latitude': latitude,
+      'longitude': longitude,
+      'kind': 'completion',
+    });
+  }
+
+  Future<Map<String, dynamic>> mapOverview({
+    String? severity,
+    String? type,
+    String? urgency,
+    String? province,
+  }) async {
+    final params = <String>[];
+    if (severity != null && severity.isNotEmpty) {
+      params.add('severity=${Uri.encodeQueryComponent(severity)}');
+    }
+    if (type != null && type.isNotEmpty) {
+      params.add('type=${Uri.encodeQueryComponent(type)}');
+    }
+    if (urgency != null && urgency.isNotEmpty) {
+      params.add('urgency=${Uri.encodeQueryComponent(urgency)}');
+    }
+    if (province != null && province.isNotEmpty) {
+      params.add('province=${Uri.encodeQueryComponent(province)}');
+    }
+    final query = params.isEmpty ? '' : '?${params.join('&')}';
+    final result = await api.json('GET', '/map/overview$query');
+    return Map<String, dynamic>.from(result);
+  }
+
+  Future<List<Map<String, dynamic>>> mapWaitingTasks() async {
+    final result = await api.json('GET', '/map/waiting-tasks');
+    return _jsonList(result['items']);
+  }
+
+  Future<List<Map<String, dynamic>>> mapHazards({
+    bool includeInactive = false,
+  }) async {
+    final result = await api.json(
+      'GET',
+      '/map/hazards${includeInactive ? '?includeInactive=1' : ''}',
+    );
+    return _jsonList(result['items']);
+  }
+
+  Future<Map<String, dynamic>> createHazard(Map<String, dynamic> body) async {
+    final result = await api.json('POST', '/map/hazards', body: body);
+    return Map<String, dynamic>.from(result);
+  }
+
+  Future<Map<String, dynamic>> updateHazard(
+    String id,
+    Map<String, dynamic> body,
+  ) async {
+    final result = await api.json('PUT', '/map/hazards/$id', body: body);
+    return Map<String, dynamic>.from(result);
+  }
+
+  Future<void> deactivateHazard(String id) async {
+    await api.json('DELETE', '/map/hazards/$id');
+  }
+
+  Future<Map<String, dynamic>> mapOfflinePacks() async {
+    final result = await api.json('GET', '/map/packs');
+    return Map<String, dynamic>.from(result);
+  }
+
+  Future<Map<String, dynamic>> dispatchDetail(String id) async {
+    final result = await api.json('GET', '/dispatch/$id');
+    return Map<String, dynamic>.from(result);
+  }
+
+  Future<Map<String, dynamic>> smsConfig() async {
+    final result = await api.json('GET', '/sms/config');
+    return Map<String, dynamic>.from(result);
+  }
+
+  Future<void> setSmsPin(String pin) async {
+    await api.json('PUT', '/auth/sms-pin', body: {'pin': pin.trim()});
+  }
+
+  Future<Map<String, dynamic>> adminGetSmsSettings() async {
+    final result = await api.json('GET', '/admin/sms/settings');
+    return Map<String, dynamic>.from(result);
+  }
+
+  Future<Map<String, dynamic>> adminUpdateSmsSettings(
+    Map<String, dynamic> settings,
+  ) async {
+    final result = await api.json(
+      'PUT',
+      '/admin/sms/settings',
+      body: settings,
+    );
+    return Map<String, dynamic>.from(result);
+  }
+
+  Future<List<Map<String, dynamic>>> adminListSmsQueue({
+    String status = 'pending_review',
+  }) async {
+    final result = await api.json(
+      'GET',
+      '/admin/sms/queue?status=${Uri.encodeQueryComponent(status)}',
+    );
+    return _jsonList(result['items']);
+  }
+
+  Future<Map<String, dynamic>> adminResolveSmsQueue(
+    String id,
+    Map<String, dynamic> body,
+  ) async {
+    final result = await api.json(
+      'POST',
+      '/admin/sms/queue/$id/resolve',
+      body: body,
+    );
+    return Map<String, dynamic>.from(result);
+  }
+
+  Future<Map<String, dynamic>> downloadRescueOfflineBundle() async {
+    final result = await api.json('GET', '/dispatch/offline-bundle');
+    final now = DateTime.now().toUtc();
+    final tasks = _jsonList(result['tasks']);
+    final hazards = _jsonList(result['hazards']);
+    final bundlePayload = {
+      'generatedAt': (result['generatedAt'] ?? now.toIso8601String()).toString(),
+      'tasks': tasks,
+      'hazards': hazards,
+    };
+    if (_vault != null) {
+      await _write('rescue_bundle', bundlePayload);
+    }
+    rescueOfflineTasks = tasks;
+    rescueOfflineHazards = hazards;
+    rescueBundleSyncedAt = DateTime.tryParse(bundlePayload['generatedAt'].toString()) ?? now;
+    await purgeExpiredRescueBundles(notify: false);
+    notifyListeners();
+    return Map<String, dynamic>.from(result);
+  }
+
+  Future<void> _loadRescueOfflineState() async {
+    await purgeExpiredRescueBundles(notify: false);
+    final outKeys = await _vault?.keys('rescue_outbox:') ?? [];
+    final out = <Json>[];
+    for (final k in outKeys) {
+      final item = await _read(k);
+      if (item != null) out.add(item);
+    }
+    out.sort((a, b) => ((a['seq'] as num?) ?? 0).compareTo((b['seq'] as num?) ?? 0));
+    rescueOutbox = _vault != null ? out : List<Json>.from(_memoryRescueOutbox);
+
+    final confKeys = await _vault?.keys('rescue_conflict:') ?? [];
+    final conf = <Json>[];
+    for (final k in confKeys) {
+      final item = await _read(k);
+      if (item != null) conf.add(item);
+    }
+    rescueConflicts = _vault != null ? conf : List<Json>.from(_memoryRescueConflicts);
+  }
+
+  Future<int> purgeExpiredRescueBundles({bool notify = true}) async {
+    if (_vault != null) {
+      final bundle = await _read('rescue_bundle');
+      if (bundle == null) {
+        rescueOfflineTasks = [];
+        rescueOfflineHazards = [];
+        rescueBundleSyncedAt = null;
+        return 0;
+      }
+      rescueBundleSyncedAt = DateTime.tryParse((bundle['generatedAt'] ?? '').toString());
+      rescueOfflineHazards = _jsonList(bundle['hazards']);
+      rescueOfflineTasks = _jsonList(bundle['tasks']);
+    }
+    final now = DateTime.now().toUtc();
+    var removed = 0;
+    final retained = <Json>[];
+    for (final t in rescueOfflineTasks) {
+      final exp = DateTime.tryParse((t['expiresAt'] ?? '').toString());
+      final status = (t['status'] ?? '').toString();
+      if (status == 'completed' || status == 'cancelled' || (exp != null && !exp.isAfter(now))) {
+        removed++;
+      } else {
+        retained.add(t);
+      }
+    }
+    if (removed > 0) {
+      rescueOfflineTasks = retained;
+      if (_vault != null) {
+        await _write('rescue_bundle', {
+          'generatedAt': rescueBundleSyncedAt?.toIso8601String() ?? now.toIso8601String(),
+          'tasks': retained,
+          'hazards': rescueOfflineHazards,
+        });
+      }
+    }
+    if (notify && removed > 0) notifyListeners();
+    return removed;
+  }
+
+  Future<void> removeRescueTaskPii(String taskId) async {
+    final before = rescueOfflineTasks.length;
+    rescueOfflineTasks = rescueOfflineTasks.where((t) => t['id'] != taskId).toList();
+    if (_vault != null) {
+      await _write('rescue_bundle', {
+        'generatedAt': rescueBundleSyncedAt?.toIso8601String() ?? DateTime.now().toUtc().toIso8601String(),
+        'tasks': rescueOfflineTasks,
+        'hazards': rescueOfflineHazards,
+      });
+    }
+    if (rescueOfflineTasks.length != before) {
+      notifyListeners();
+    }
+  }
+
+  Future<void> clearAllRescueBundlePii() async {
+    rescueOfflineTasks = [];
+    rescueOfflineHazards = [];
+    rescueBundleSyncedAt = null;
+    if (_vault != null) {
+      await _vault!.remove('rescue_bundle');
+    }
+    notifyListeners();
+  }
+
+  Future<Json?> cachedRescueTask(String taskId) async {
+    await purgeExpiredRescueBundles(notify: false);
+    return rescueOfflineTasks.where((t) => t['id'] == taskId).firstOrNull;
+  }
+
+  String _outboxVaultKey(Json op) => 'rescue_outbox:${op['seq'].toString().padLeft(16, '0')}:${op['id']}';
+
+  Future<Json> queueRescueAction(
+    String taskId,
+    int revision,
+    Json command, {
+    int? seqOverride,
+    bool autoFlush = true,
+  }) async {
+    final id = operationUuid.v4();
+    final seq = seqOverride ?? DateTime.now().microsecondsSinceEpoch;
+    final op = <String, dynamic>{
+      'id': id,
+      'seq': seq,
+      'taskId': taskId,
+      'revision': revision,
+      'command': command,
+      'clientActionAt': DateTime.now().toUtc().toIso8601String(),
+      'state': 'pending',
+      'attempts': 0,
+    };
+    if (_vault != null) {
+      await _write(_outboxVaultKey(op), op);
+      await _loadRescueOfflineState();
+    } else {
+      _memoryRescueOutbox.add(op);
+      _memoryRescueOutbox.sort((a, b) => (a['seq'] as num).compareTo(b['seq'] as num));
+      rescueOutbox = List<Json>.from(_memoryRescueOutbox);
+    }
+    if (command['action'] == 'return') {
+      await removeRescueTaskPii(taskId);
+    }
+    notifyListeners();
+    if (autoFlush) {
+      return flushRescueOutbox(primaryOperationId: id);
+    }
+    return {'queued': true, 'operationId': id};
+  }
+
+  Future<Json> flushRescueOutbox({String? primaryOperationId}) async {
+    await _loadRescueOfflineState();
+    final ordered = List<Json>.from(rescueOutbox)
+      ..sort((a, b) => ((a['seq'] as num?) ?? 0).compareTo((b['seq'] as num?) ?? 0));
+    Json? primaryResult;
+    for (final op in ordered) {
+      final opId = op['id'].toString();
+      final taskId = op['taskId'].toString();
+      final cmd = Map<String, dynamic>.from(op['command'] as Map);
+      try {
+        final response = await api.json(
+          'POST',
+          '/dispatch/$taskId/actions',
+          body: {
+            'operationId': opId,
+            'revision': op['revision'],
+            'command': cmd,
+          },
+        );
+        if (opId == primaryOperationId) {
+          primaryResult = response;
+        }
+        // Cập nhật trạng thái cục bộ và xóa PII nếu trả nhiệm vụ.
+        if (cmd['action'] == 'return') {
+          await removeRescueTaskPii(taskId);
+        } else {
+          rescueOfflineTasks = [
+            for (final t in rescueOfflineTasks)
+              if (t['id'] == taskId)
+                {
+                  ...t,
+                  'revision': response['revision'] ?? t['revision'],
+                  'status': response['status'] ?? t['status'],
+                }
+              else
+                t,
+          ];
+          if (_vault != null) {
+            await _write('rescue_bundle', {
+              'generatedAt': rescueBundleSyncedAt?.toIso8601String() ?? DateTime.now().toUtc().toIso8601String(),
+              'tasks': rescueOfflineTasks,
+              'hazards': rescueOfflineHazards,
+            });
+          }
+        }
+        if (_vault != null) {
+          await _vault!.remove(_outboxVaultKey(op));
+        } else {
+          _memoryRescueOutbox.removeWhere((e) => e['id'] == opId);
+        }
+      } on ApiFailure catch (failure) {
+        if (failure.retryable) {
+          op['attempts'] = ((op['attempts'] as num?)?.toInt() ?? 0) + 1;
+          op['error'] = failure.message;
+          if (_vault != null) {
+            await _write(_outboxVaultKey(op), op);
+          }
+          // Giữ nguyên thứ tự FIFO khi mất mạng; dừng xử lý các thao tác sau.
+          break;
+        }
+        // Xung đột / lỗi không thể thử lại -> cách ly vào hàng đợi xung đột và báo lên máy chủ để không kẹt các nhiệm vụ khác.
+        final conflictRecord = <String, dynamic>{
+          'id': opId,
+          'taskId': taskId,
+          'action': cmd['action'] == 'progress'
+              ? 'progress:${cmd['progress']}'
+              : (cmd['action'] ?? 'unknown').toString(),
+          'payload': {'revision': op['revision'], ...cmd},
+          'clientActionAt': op['clientActionAt'],
+          'conflictReason': '${failure.code}: ${failure.message}',
+          'message': failure.message,
+          'code': failure.code,
+          'reported': false,
+        };
+        if (_vault != null) {
+          await _vault!.commit({
+            'rescue_conflict:$opId': Uint8List.fromList(utf8.encode(jsonEncode(conflictRecord))),
+          }, [_outboxVaultKey(op)]);
+        } else {
+          _memoryRescueOutbox.removeWhere((e) => e['id'] == opId);
+          _memoryRescueConflicts.add(conflictRecord);
+        }
+        await _reportConflictToServer(conflictRecord);
+        if (opId == primaryOperationId) {
+          await _loadRescueOfflineState();
+          notifyListeners();
+          rethrow;
+        }
+      }
+    }
+
+    // Thử gửi lại các xung đột chưa kịp đồng bộ lên máy chủ (O06).
+    await _loadRescueOfflineState();
+    for (final c in rescueConflicts.where((e) => e['reported'] != true)) {
+      await _reportConflictToServer(c);
+    }
+    await _loadRescueOfflineState();
+    notifyListeners();
+    return primaryResult ?? {'queued': true, 'operationId': primaryOperationId};
+  }
+
+  Future<void> _reportConflictToServer(Json conflictRecord) async {
+    try {
+      await api.json(
+        'POST',
+        '/dispatch/offline-conflicts',
+        body: {
+          'taskId': conflictRecord['taskId'],
+          'operationId': conflictRecord['id'],
+          'action': conflictRecord['action'],
+          'payload': conflictRecord['payload'],
+          'clientActionAt': conflictRecord['clientActionAt'],
+          'conflictReason': conflictRecord['conflictReason'],
+        },
+      );
+      conflictRecord['reported'] = true;
+      if (_vault != null) {
+        await _write('rescue_conflict:${conflictRecord['id']}', conflictRecord);
+      }
+    } catch (_) {
+      // Sẽ tự gửi lại ở lần đồng bộ tiếp theo.
+    }
+  }
+
+  Future<void> dismissRescueConflict(String operationId) async {
+    if (_vault != null) {
+      await _vault!.remove('rescue_conflict:$operationId');
+    } else {
+      _memoryRescueConflicts.removeWhere((e) => e['id'] == operationId);
+    }
+    await _loadRescueOfflineState();
+    notifyListeners();
+  }
+
+  Future<List<Map<String, dynamic>>> adminListOfflineConflicts({
+    String status = 'pending',
+  }) async {
+    final result = await api.json(
+      'GET',
+      '/admin/offline-conflicts?status=${Uri.encodeQueryComponent(status)}',
+    );
+    return _jsonList(result['items']);
+  }
+
+  Future<Map<String, dynamic>> adminResolveOfflineConflict(
+    String id, {
+    String note = '',
+  }) async {
+    final result = await api.json(
+      'POST',
+      '/admin/offline-conflicts/$id/resolve',
+      body: {'note': note.trim()},
     );
     return Map<String, dynamic>.from(result);
   }
@@ -301,6 +1026,7 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
       if (epoch != _sessionEpoch) return;
       notices = _jsonList(noticeResult['items']);
       await _write('notices', noticeResult);
+      await loadCatalogs();
       lastError = null;
     } on ApiFailure catch (error) {
       if (epoch == _sessionEpoch) lastError = error.message;
@@ -438,7 +1164,10 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<Json> submit(RequestDraft value) async {
-    final error = value.validate();
+    final error = value.validate(
+      allowedTypes: reliefTypes,
+      allowedUrgencies: urgencyLevels,
+    );
     if (error != null) throw ApiFailure(422, 'VALIDATION_FAILED', error);
     if (operations.any((o) => o['kind'] != 'evidence')) {
       throw const ApiFailure(
@@ -688,6 +1417,9 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
     await _loadOperations();
     notifyListeners();
     if (saved || operations.isEmpty) await refresh();
+    if (account?['role'] == 'rescue') {
+      await flushRescueOutbox();
+    }
     if (!interrupted &&
         saved &&
         operations.any((o) => o['state'] == 'pending')) {

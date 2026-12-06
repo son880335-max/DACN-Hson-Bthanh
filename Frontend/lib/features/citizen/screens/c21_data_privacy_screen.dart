@@ -26,7 +26,7 @@ class C21DataPrivacyScreen extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             Text(
-              'Ứng dụng Cứu trợ đồng bào lũ lụt cam kết thu thập tối thiểu và bảo vệ dữ liệu cá nhân theo quy định của Nghị định 13/2023/NĐ-CP.',
+              'Ứng dụng Cứu trợ đồng bào lũ lụt cam kết thu thập tối thiểu và bảo vệ dữ liệu cá nhân theo Luật Bảo vệ dữ liệu cá nhân năm 2025 (Luật số 91/2025/QH15, hiệu lực từ 01/01/2026) và Nghị định 13/2023/NĐ-CP.',
               style: AppTypography.body,
             ),
             const SizedBox(height: 20),
@@ -41,7 +41,7 @@ class C21DataPrivacyScreen extends StatelessWidget {
               title: '2. Dữ liệu Vị trí GPS & Địa chỉ',
               icon: Icons.location_on_outlined,
               content:
-                  'Tọa độ GPS giúp đội cứu trợ xác định vị trí gặp nạn. Trên hàng chờ nhiệm vụ chung, tọa độ được làm tròn 2 chữ số thập phân (~1.1 km) để bảo vệ quyền riêng tư vị trí của bạn.',
+                  'Theo Điều 31 Luật Bảo vệ dữ liệu cá nhân 2025, dữ liệu vị trí cá nhân được bảo vệ nghiêm ngặt. Tọa độ GPS chỉ dùng để xác định điểm cứu nạn; trên hàng chờ chung tọa độ được làm tròn 2 chữ số thập phân (~1.1 km) và tự động xóa khỏi bộ nhớ tạm thiết bị đội cứu hộ sau khi kết thúc nhiệm vụ.',
             ),
             const SizedBox(height: 16),
             _buildCard(
@@ -59,10 +59,10 @@ class C21DataPrivacyScreen extends StatelessWidget {
             ),
             const SizedBox(height: 16),
             _buildCard(
-              title: '5. Quyền của Chủ thể Dữ liệu',
+              title: '5. Quyền của Chủ thể Dữ liệu & Lưu trữ',
               icon: Icons.verified_user_outlined,
               content:
-                  'Bạn có quyền xem thông tin cá nhân, yêu cầu sửa đổi nội dung yêu cầu cứu trợ trước khi được tiếp nhận, hoặc yêu cầu xóa phiên đăng nhập bất kỳ lúc nào.',
+                  'Bạn có quyền xem thông tin cá nhân, yêu cầu sửa đổi nội dung yêu cầu cứu trợ trước khi được tiếp nhận, yêu cầu xóa phiên đăng nhập bất kỳ lúc nào; dữ liệu nhạy cảm được dọn dẹp/ẩn danh định kỳ sau khi hoàn tất cứu trợ.',
             ),
             const SizedBox(height: 24),
             Container(
@@ -73,7 +73,7 @@ class C21DataPrivacyScreen extends StatelessWidget {
                 border: Border.all(color: AppColors.borderSubtle),
               ),
               child: Text(
-                'Lưu ý: Trong tình huống khẩn cấp đe dọa trực tiếp đến tính mạng con người, hệ thống ưu tiên cứu nạn trước theo quy định tại Điều 17 Nghị định 13/2023/NĐ-CP.',
+                'Lưu ý: Trong tình huống khẩn cấp đe dọa trực tiếp đến tính mạng con người, hệ thống ưu tiên cứu nạn kịp thời theo quy định của Luật Bảo vệ dữ liệu cá nhân 2025 và Điều 17 Nghị định 13/2023/NĐ-CP. Mọi thắc mắc hoặc báo lỗi gửi về son880335@gmail.com.',
                 style: AppTypography.secondaryMedium.copyWith(
                   color: AppColors.primaryDark,
                 ),

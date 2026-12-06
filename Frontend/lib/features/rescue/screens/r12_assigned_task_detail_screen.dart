@@ -11,6 +11,7 @@ import '../../../core/theme/app_typography.dart';
 import '../../../core/widgets/app_button.dart';
 import '../../../core/widgets/app_header.dart';
 import '../../../core/widgets/status_chip.dart';
+import 'r13_rescue_navigation_route_screen.dart';
 
 class R12AssignedTaskDetailScreen extends StatefulWidget {
   final String taskId;
@@ -49,7 +50,19 @@ class _R12AssignedTaskDetailScreenState
   }
 
   void _openNavigation() {
-    showFailure(context, 'Chức năng dẫn đường chưa khả dụng.');
+    final data = _request?['data'] as Map?;
+    final lat = (data?['latitude'] as num?)?.toDouble();
+    final lon = (data?['longitude'] as num?)?.toDouble();
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => R13RescueNavigationRouteScreen(
+          taskId: widget.taskId,
+          address: (data?['address'] ?? '').toString(),
+          targetLat: lat,
+          targetLon: lon,
+        ),
+      ),
+    );
   }
 
   void _callCitizen() {

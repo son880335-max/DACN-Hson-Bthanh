@@ -91,14 +91,23 @@ class _RequestReviewPanelState extends State<RequestReviewPanel> {
                     initialValue: decision,
                     isExpanded: true,
                     items: const [
-                      DropdownMenuItem(value: 'valid', child: Text('Hợp lệ')),
+                      DropdownMenuItem(
+                        value: 'valid',
+                        child: Text('Hợp lệ', overflow: TextOverflow.ellipsis),
+                      ),
                       DropdownMenuItem(
                         value: 'needs_info',
-                        child: Text('Cần bổ sung'),
+                        child: Text(
+                          'Cần bổ sung',
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ),
                       DropdownMenuItem(
                         value: 'invalid',
-                        child: Text('Không hợp lệ'),
+                        child: Text(
+                          'Không hợp lệ',
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ),
                     ],
                     onChanged: (v) => setDialog(() => decision = v!),

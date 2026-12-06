@@ -1,12 +1,37 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
 import { Algorithm, hash, verify } from '@node-rs/argon2';
 import { parsePhoneNumberFromString } from 'libphonenumber-js';
 import { z } from 'zod';
 import { AppConfig } from '../common/config.js';
 import { Database } from '../common/database.js';
 import { ApiError } from '../common/errors.js';
-import { PhoneVerifier, NotConfiguredPhoneVerifier } from './phone-verifier.js';
+import { BoundedRateMap } from '../common/rate-limit-map.js';
+import { OtpPurpose, PhoneVerifier, NotConfiguredPhoneVerifier } from './phone-verifier.js';
 import { validatePassword } from './common-passwords.js';
+
+export const ADMIN_PERMISSIONS = [
+  'requests:read',
+  'requests:review',
+  'teams:manage',
+  'accounts:manage',
+  'settings:manage',
+  'audit:read',
+  'reports:export',
+] as const;
+
+export const DEFAULT_NOTIFICATION_PREFERENCES = {
+  requestUpdates: true,
+  needsInfoAlerts: true,
+  taskChanges: true,
+  floodAlerts: true,
+} as const;
+
+export const notificationPreferencesSchema = z.object({
+  requestUpdates: z.boolean(),
+  needsInfoAlerts: z.boolean(),
+  taskChanges: z.boolean(),
+  floodAlerts: z.boolean(),
+}).strict();
 
 export type Role = 'citizen' | 'rescue' | 'admin';
 export interface Actor {
@@ -24,8 +49,8 @@ export function normalizePhone(value: string) {
 
 export class AuthService {
   private readonly dummyHash = hash(randomBytes(32).toString('hex'), passwordOptions);
-  readonly pairFailures = new Map<string, { count: number; resetAt: number }>();
-  readonly phoneFailures = new Map<string, { count: number; resetAt: number }>();
+  readonly pairFailures = new BoundedRateMap();
+  readonly phoneFailures = new BoundedRateMap();
   constructor(
     private readonly db: Database,
     private readonly config: AppConfig,
@@ -43,12 +68,8 @@ export class AuthService {
     const pairKey = `${phone}:${clientIp}`;
     const now = Date.now();
 
-    for (const [k, v] of this.pairFailures) {
-      if (v.resetAt <= now) this.pairFailures.delete(k);
-    }
-    for (const [k, v] of this.phoneFailures) {
-      if (v.resetAt <= now) this.phoneFailures.delete(k);
-    }
+    this.pairFailures.prune(now);
+    this.phoneFailures.prune(now);
 
     const pair = this.pairFailures.get(pairKey);
     if (pair && pair.count >= 5 && pair.resetAt > now) {
@@ -72,18 +93,17 @@ export class AuthService {
     if (!row || !valid || row.locked_at || (this.config.NODE_ENV === 'production' && row.is_test_account)) {
       const pairEntry = this.pairFailures.get(pairKey) ?? { count: 0, resetAt: now + 15 * 60_000 };
       pairEntry.count++;
-      this.pairFailures.set(pairKey, pairEntry);
+      this.pairFailures.set(pairKey, pairEntry, now);
 
       const pEntry = this.phoneFailures.get(phone) ?? { count: 0, resetAt: now + 15 * 60_000 };
       pEntry.count++;
-      this.phoneFailures.set(phone, pEntry);
+      this.phoneFailures.set(phone, pEntry, now);
 
       throw new ApiError(401, 'INVALID_CREDENTIALS', 'Số điện thoại hoặc mật khẩu không đúng.');
     }
 
     this.pairFailures.delete(pairKey);
     if (!row.phone_verified_at) throw new ApiError(403, 'PHONE_NOT_VERIFIED', 'Tài khoản chưa được xác minh số điện thoại.');
-    if (row.role === 'rescue' && !row.team_approved) throw new ApiError(403, 'TEAM_NOT_APPROVED', 'Đội chưa đủ quyền hoạt động.');
     const token = randomBytes(32).toString('base64url');
     const expiresAt = new Date(Date.now() + this.config.SESSION_HOURS * 3600_000);
     await this.db.pool.query('INSERT INTO sessions(token_hash,account_id,expires_at) VALUES($1,$2,$3)', [tokenHash(token), row.id, expiresAt]);
@@ -105,12 +125,8 @@ export class AuthService {
     const pairKey = `${phone}:${clientIp}`;
     const now = Date.now();
 
-    for (const [k, v] of this.pairFailures) {
-      if (v.resetAt <= now) this.pairFailures.delete(k);
-    }
-    for (const [k, v] of this.phoneFailures) {
-      if (v.resetAt <= now) this.phoneFailures.delete(k);
-    }
+    this.pairFailures.prune(now);
+    this.phoneFailures.prune(now);
 
     const pair = this.pairFailures.get(pairKey);
     if (pair && pair.count >= 5 && pair.resetAt > now) {
@@ -131,6 +147,21 @@ export class AuthService {
     validatePassword(data.password, phone, data.phone);
 
     const existing = await this.db.pool.query('SELECT id, phone_verified_at FROM accounts WHERE phone=$1', [phone]);
+    if (this.verifier.sendOtp) {
+      const canSend = !existing.rowCount || !existing.rows[0].phone_verified_at;
+      if (!existing.rowCount) {
+        const accountId = randomUUID();
+        const passwordHash = await hash(data.password, passwordOptions);
+        await this.db.pool.query(
+          `INSERT INTO accounts(id,phone,display_name,password_hash,role,permissions,is_test_account)
+           VALUES($1,$2,$3,$4,$5,$6,$7)`,
+          [accountId, phone, data.displayName, passwordHash, 'citizen', [], this.config.NODE_ENV !== 'production']
+        );
+      }
+      const otpMeta = await this.issueOtp(phone, 'register', canSend);
+      return { accepted: true, verification: 'pending', ...otpMeta };
+    }
+
     if (existing.rowCount) {
       const probeId = randomUUID();
       const vResult = await this.verifier.start(probeId, phone);
@@ -148,6 +179,215 @@ export class AuthService {
     const verification = await this.verifier.start(accountId, phone);
     return { accepted: true, verification };
   }
+  public async issueRegistrationOtp(phone: string, shouldPersist: boolean) {
+    return this.issueOtp(phone, 'register', shouldPersist);
+  }
+  public hasOtpSender() {
+    return !!this.verifier.sendOtp;
+  }
+  public isVerificationConfigured() {
+    return !(this.verifier instanceof NotConfiguredPhoneVerifier);
+  }
+  public async startVerification(accountId: string, phone: string) {
+    return this.verifier.start(accountId, phone);
+  }
+  async getOtpLimits() {
+    const result = await this.db.pool.query(`SELECT value FROM system_settings WHERE key='otp_limits'`);
+    const row = result.rows[0]?.value ?? {};
+    return {
+      maxSendsPerHour: Number(row.maxSendsPerHour ?? 5),
+      maxSendsPerDay: Number(row.maxSendsPerDay ?? 15),
+      resendCooldownSeconds: Number(row.resendCooldownSeconds ?? 60),
+      ttlMinutes: Number(row.ttlMinutes ?? 5),
+      maxVerifyAttempts: Number(row.maxVerifyAttempts ?? 5),
+    };
+  }
+  async updateOtpLimits(actor: Actor, input: unknown) {
+    requireAdmin(actor, 'settings:manage');
+    const data = z.object({
+      maxSendsPerHour: z.number().int().min(1).max(50),
+      maxSendsPerDay: z.number().int().min(1).max(200),
+      resendCooldownSeconds: z.number().int().min(10).max(600),
+      ttlMinutes: z.number().int().min(1).max(30),
+      maxVerifyAttempts: z.number().int().min(3).max(10),
+    }).strict().refine(v => v.maxSendsPerDay >= v.maxSendsPerHour, {
+      message: 'Giới hạn gửi theo ngày phải lớn hơn hoặc bằng giới hạn theo giờ.',
+    }).parse(input);
+    await this.db.pool.query(
+      `INSERT INTO system_settings(key,value,updated_by,updated_at) VALUES('otp_limits',$1::jsonb,$2,clock_timestamp())
+       ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value, updated_by=EXCLUDED.updated_by, updated_at=clock_timestamp()`,
+      [JSON.stringify(data), actor.id]
+    );
+    return data;
+  }
+  private async issueOtp(phone: string, purpose: OtpPurpose, shouldPersist: boolean) {
+    if (!this.verifier.sendOtp) {
+      throw new ApiError(503, 'SMS_PROVIDER_NOT_CONFIGURED', 'Chức năng gửi OTP chưa được cấu hình.');
+    }
+    const limits = await this.getOtpLimits();
+    const recent = await this.db.pool.query(
+      `SELECT
+         MAX(created_at) AS last_at,
+         COUNT(*) FILTER (WHERE created_at > clock_timestamp() - interval '1 hour')::int AS hour_count,
+         COUNT(*) FILTER (WHERE created_at > clock_timestamp() - interval '24 hours')::int AS day_count
+       FROM otp_challenges WHERE phone=$1`,
+      [phone]
+    );
+    const stats = recent.rows[0];
+    if (stats?.last_at) {
+      const elapsedSeconds = Math.floor((Date.now() - new Date(stats.last_at).getTime()) / 1000);
+      if (elapsedSeconds < limits.resendCooldownSeconds) {
+        const wait = Math.max(1, limits.resendCooldownSeconds - elapsedSeconds);
+        throw new ApiError(429, 'OTP_RATE_LIMITED', `Vui lòng chờ ${wait} giây trước khi yêu cầu mã OTP mới.`, {
+          'Retry-After': wait,
+        });
+      }
+    }
+    if ((stats?.hour_count ?? 0) >= limits.maxSendsPerHour || (stats?.day_count ?? 0) >= limits.maxSendsPerDay) {
+      throw new ApiError(429, 'OTP_RATE_LIMITED', 'Số điện thoại đã vượt quá giới hạn gửi mã OTP cho phép. Vui lòng thử lại sau.', {
+        'Retry-After': 300,
+      });
+    }
+    if (shouldPersist) {
+      const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
+      const salt = randomBytes(16).toString('hex');
+      const codeHash = createHash('sha256').update(`${salt}:${code}`).digest('hex');
+      const expiresAt = new Date(Date.now() + limits.ttlMinutes * 60_000);
+      await this.db.transaction(async sql => {
+        await sql.query(
+          `UPDATE otp_challenges SET consumed_at=clock_timestamp()
+           WHERE phone=$1 AND purpose=$2 AND consumed_at IS NULL`,
+          [phone, purpose]
+        );
+        await sql.query(
+          `INSERT INTO otp_challenges(id,phone,purpose,code_salt,code_hash,expires_at,max_attempts)
+           VALUES($1,$2,$3,$4,$5,$6,$7)`,
+          [randomUUID(), phone, purpose, salt, codeHash, expiresAt, limits.maxVerifyAttempts]
+        );
+      });
+      await this.verifier.sendOtp({ phone, purpose, code, expiresAt });
+    }
+    return {
+      resendAfterSeconds: limits.resendCooldownSeconds,
+      expiresInSeconds: limits.ttlMinutes * 60,
+    };
+  }
+  private async consumeOtp(phone: string, purpose: OtpPurpose, otp: string) {
+    const result = await this.db.pool.query(
+      `SELECT * FROM otp_challenges WHERE phone=$1 AND purpose=$2 ORDER BY created_at DESC LIMIT 1`,
+      [phone, purpose]
+    );
+    const row = result.rows[0];
+    if (!row || row.consumed_at) {
+      throw new ApiError(422, 'OTP_NOT_FOUND', 'Chưa có mã OTP hợp lệ. Vui lòng yêu cầu gửi lại mã mới.');
+    }
+    if (new Date(row.expires_at).getTime() <= Date.now()) {
+      throw new ApiError(422, 'OTP_EXPIRED', 'Mã OTP đã hết hạn. Vui lòng yêu cầu gửi lại mã mới.');
+    }
+    if (row.attempts >= row.max_attempts) {
+      throw new ApiError(429, 'OTP_TOO_MANY_ATTEMPTS', 'Bạn đã nhập sai mã OTP quá số lần cho phép. Vui lòng yêu cầu mã mới.');
+    }
+    const candidateHash = createHash('sha256').update(`${row.code_salt}:${otp}`).digest('hex');
+    const matched = timingSafeEqual(Buffer.from(candidateHash, 'hex'), Buffer.from(row.code_hash, 'hex'));
+    if (!matched) {
+      const updated = (await this.db.pool.query(
+        'UPDATE otp_challenges SET attempts=attempts+1 WHERE id=$1 RETURNING attempts, max_attempts',
+        [row.id]
+      )).rows[0];
+      const remaining = Math.max(0, updated.max_attempts - updated.attempts);
+      if (remaining === 0) {
+        throw new ApiError(429, 'OTP_TOO_MANY_ATTEMPTS', 'Bạn đã nhập sai mã OTP quá số lần cho phép. Vui lòng yêu cầu mã mới.');
+      }
+      throw new ApiError(422, 'INVALID_OTP', `Mã OTP không đúng. Bạn còn ${remaining} lần thử.`);
+    }
+    return row.id as string;
+  }
+  async resendOtp(input: unknown) {
+    if (!this.verifier.sendOtp) {
+      throw new ApiError(503, 'SMS_PROVIDER_NOT_CONFIGURED', 'Chức năng gửi OTP chưa được cấu hình.');
+    }
+    const data = z.object({
+      phone: z.string().min(1).max(40),
+      purpose: z.enum(['register', 'reset_password']).default('register'),
+    }).strict().parse(input);
+    const phone = normalizePhone(data.phone);
+    const acc = (await this.db.pool.query(
+      'SELECT id, phone_verified_at, locked_at, is_test_account FROM accounts WHERE phone=$1',
+      [phone]
+    )).rows[0];
+    const shouldPersist = data.purpose === 'register'
+      ? !!(acc && !acc.phone_verified_at)
+      : !!(acc && acc.phone_verified_at && !acc.locked_at && !(this.config.NODE_ENV === 'production' && acc.is_test_account));
+    const otpMeta = await this.issueOtp(phone, data.purpose, shouldPersist);
+    return { accepted: true, ...otpMeta };
+  }
+  async verifyOtp(input: unknown) {
+    if (!this.verifier.sendOtp) {
+      throw new ApiError(503, 'SMS_PROVIDER_NOT_CONFIGURED', 'Chức năng xác minh số điện thoại chưa bật ở bản này.');
+    }
+    const data = z.object({
+      phone: z.string().min(1).max(40),
+      otp: z.string().trim().regex(/^\d{6}$/, 'Mã OTP phải gồm 6 chữ số.'),
+    }).strict().parse(input);
+    const phone = normalizePhone(data.phone);
+    const challengeId = await this.consumeOtp(phone, 'register', data.otp);
+    await this.db.transaction(async sql => {
+      await sql.query('UPDATE otp_challenges SET consumed_at=clock_timestamp() WHERE id=$1', [challengeId]);
+      await sql.query('UPDATE accounts SET phone_verified_at=COALESCE(phone_verified_at, clock_timestamp()) WHERE phone=$1', [phone]);
+    });
+    return { verified: true };
+  }
+  async requestPasswordRecovery(input: unknown, ip = '127.0.0.1') {
+    if (!this.verifier.sendOtp) {
+      throw new ApiError(503, 'SMS_PROVIDER_NOT_CONFIGURED', 'Chức năng khôi phục mật khẩu qua OTP chưa được cấu hình.');
+    }
+    const data = z.object({ phone: z.string().min(1).max(40) }).strict().parse(input);
+    const phone = normalizePhone(data.phone);
+    const clientIp = ip || '127.0.0.1';
+    const pairKey = `${phone}:${clientIp}`;
+    const now = Date.now();
+    const pair = this.pairFailures.get(pairKey);
+    if (pair && pair.count >= 5 && pair.resetAt > now) {
+      throw new ApiError(429, 'RATE_LIMITED', 'Có quá nhiều lần thử. Hãy thử lại sau.', {
+        'Retry-After': Math.max(1, Math.ceil((pair.resetAt - now) / 1000)),
+      });
+    }
+    const acc = (await this.db.pool.query(
+      'SELECT id, phone_verified_at, locked_at, is_test_account FROM accounts WHERE phone=$1',
+      [phone]
+    )).rows[0];
+    const shouldPersist = !!(acc && acc.phone_verified_at && !acc.locked_at && !(this.config.NODE_ENV === 'production' && acc.is_test_account));
+    const otpMeta = await this.issueOtp(phone, 'reset_password', shouldPersist);
+    return { accepted: true, verification: 'pending', ...otpMeta };
+  }
+  async confirmPasswordRecovery(input: unknown) {
+    if (!this.verifier.sendOtp) {
+      throw new ApiError(503, 'SMS_PROVIDER_NOT_CONFIGURED', 'Chức năng khôi phục mật khẩu qua OTP chưa được cấu hình.');
+    }
+    const data = z.object({
+      phone: z.string().min(1).max(40),
+      otp: z.string().trim().regex(/^\d{6}$/, 'Mã OTP phải gồm 6 chữ số.'),
+      newPassword: z.string().min(1).max(1024),
+    }).strict().parse(input);
+    const phone = normalizePhone(data.phone);
+    validatePassword(data.newPassword, phone);
+    const challengeId = await this.consumeOtp(phone, 'reset_password', data.otp);
+    const newHash = await hash(data.newPassword, passwordOptions);
+    await this.db.transaction(async sql => {
+      await sql.query('UPDATE otp_challenges SET consumed_at=clock_timestamp() WHERE id=$1', [challengeId]);
+      const updated = await sql.query(
+        'UPDATE accounts SET password_hash=$1 WHERE phone=$2 AND locked_at IS NULL RETURNING id',
+        [newHash, phone]
+      );
+      if (updated.rowCount) {
+        await sql.query(
+          'UPDATE sessions SET revoked_at=clock_timestamp() WHERE account_id=$1 AND revoked_at IS NULL',
+          [updated.rows[0].id]
+        );
+      }
+    });
+    return { reset: true };
+  }
   async changePassword(actor: Actor, authorization: string, input: unknown, ip = '127.0.0.1') {
     const data = z.object({
       currentPassword: z.string().min(1).max(1024),
@@ -159,12 +399,8 @@ export class AuthService {
     const pairKey = `${phone}:${clientIp}`;
     const now = Date.now();
 
-    for (const [k, v] of this.pairFailures) {
-      if (v.resetAt <= now) this.pairFailures.delete(k);
-    }
-    for (const [k, v] of this.phoneFailures) {
-      if (v.resetAt <= now) this.phoneFailures.delete(k);
-    }
+    this.pairFailures.prune(now);
+    this.phoneFailures.prune(now);
 
     const pair = this.pairFailures.get(pairKey);
     if (pair && pair.count >= 5 && pair.resetAt > now) {
@@ -188,11 +424,11 @@ export class AuthService {
     if (!row || !valid) {
       const pairEntry = this.pairFailures.get(pairKey) ?? { count: 0, resetAt: now + 15 * 60_000 };
       pairEntry.count++;
-      this.pairFailures.set(pairKey, pairEntry);
+      this.pairFailures.set(pairKey, pairEntry, now);
 
       const pEntry = this.phoneFailures.get(phone) ?? { count: 0, resetAt: now + 15 * 60_000 };
       pEntry.count++;
-      this.phoneFailures.set(phone, pEntry);
+      this.phoneFailures.set(phone, pEntry, now);
 
       throw new ApiError(401, 'INVALID_CREDENTIALS', 'Mật khẩu hiện tại không đúng.');
     }
@@ -223,7 +459,7 @@ export class AuthService {
     );
     return this.actor(result.rows[0]);
   }
-  async authenticate(authorization?: string): Promise<Actor> {
+  async authenticate(authorization?: string, options?: { allowUnapprovedTeam?: boolean }): Promise<Actor> {
     const match = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(authorization ?? '');
     if (!match?.[1]) throw new ApiError(401, 'UNAUTHENTICATED', 'Hãy đăng nhập để tiếp tục.');
     const result = await this.db.pool.query(`SELECT a.* FROM accounts a JOIN sessions s ON s.account_id=a.id
@@ -234,7 +470,9 @@ export class AuthService {
     }
     const actor = this.actor(row);
     if (!actor.verified) throw new ApiError(403, 'PHONE_NOT_VERIFIED', 'Tài khoản chưa được xác minh.');
-    if (actor.role === 'rescue' && !actor.teamApproved) throw new ApiError(403, 'TEAM_NOT_APPROVED', 'Đội chưa đủ quyền hoạt động.');
+    if (actor.role === 'rescue' && !actor.teamApproved && !options?.allowUnapprovedTeam) {
+      throw new ApiError(403, 'TEAM_NOT_APPROVED', 'Đội chưa đủ quyền hoạt động.');
+    }
     return actor;
   }
   async logout(authorization: string) {
@@ -254,6 +492,27 @@ export class AuthService {
       consentVersion: result.rows[0]?.consent_version ?? parsed.version,
       consentedAt: result.rows[0]?.consented_at ?? new Date(),
     };
+  }
+  async getNotificationPreferences(actor: Actor) {
+    const res = await this.db.pool.query(
+      'SELECT notification_preferences FROM accounts WHERE id=$1',
+      [actor.id]
+    );
+    const raw = res.rows[0]?.notification_preferences ?? {};
+    return {
+      requestUpdates: raw.requestUpdates ?? DEFAULT_NOTIFICATION_PREFERENCES.requestUpdates,
+      needsInfoAlerts: raw.needsInfoAlerts ?? DEFAULT_NOTIFICATION_PREFERENCES.needsInfoAlerts,
+      taskChanges: raw.taskChanges ?? DEFAULT_NOTIFICATION_PREFERENCES.taskChanges,
+      floodAlerts: raw.floodAlerts ?? DEFAULT_NOTIFICATION_PREFERENCES.floodAlerts,
+    };
+  }
+  async updateNotificationPreferences(actor: Actor, input: unknown) {
+    const prefs = notificationPreferencesSchema.parse(input);
+    const res = await this.db.pool.query(
+      'UPDATE accounts SET notification_preferences=$2::jsonb WHERE id=$1 RETURNING notification_preferences',
+      [actor.id, JSON.stringify(prefs)]
+    );
+    return res.rows[0]?.notification_preferences ?? prefs;
   }
 }
 

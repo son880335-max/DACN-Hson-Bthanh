@@ -23,8 +23,26 @@ Future<void> showNotices(BuildContext context) async {
                   itemCount: reliefRepository.notices.length,
                   itemBuilder: (context, index) {
                     final notice = reliefRepository.notices[index];
+                    final category = (notice['category'] ?? '').toString();
+                    final kind = (notice['kind'] ?? '').toString();
+                    final IconData leadingIcon;
+                    final Color leadingColor;
+                    if (category == 'needsInfoAlerts' ||
+                        kind == 'needs_info' ||
+                        kind == 'verification_needed') {
+                      leadingIcon = Icons.warning_amber_rounded;
+                      leadingColor = Colors.orange.shade800;
+                    } else if (category == 'taskChanges' ||
+                        kind.startsWith('task.')) {
+                      leadingIcon = Icons.assignment_late_outlined;
+                      leadingColor = Theme.of(context).colorScheme.primary;
+                    } else {
+                      leadingIcon = Icons.notifications_active_outlined;
+                      leadingColor = Theme.of(context).colorScheme.primary;
+                    }
                     return ListTile(
-                      title: Text(notice['message']),
+                      leading: Icon(leadingIcon, color: leadingColor),
+                      title: Text(notice['message']?.toString() ?? ''),
                       subtitle: Text(formatTimestamp(notice['createdAt'])),
                       trailing: notice['read'] == true
                           ? null

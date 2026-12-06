@@ -7,6 +7,7 @@ import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../core/widgets/app_button.dart';
 import '../../../core/widgets/app_header.dart';
+import 'a04_otp_verification_screen.dart';
 
 class A03CitizenRegisterScreen extends StatefulWidget {
   const A03CitizenRegisterScreen({super.key});
@@ -24,6 +25,16 @@ class _A03CitizenRegisterScreenState extends State<A03CitizenRegisterScreen> {
   final _addressController = TextEditingController();
   bool _obscurePassword = true;
   bool _isLoading = false;
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    _phoneController.dispose();
+    _passwordController.dispose();
+    _confirmPasswordController.dispose();
+    _addressController.dispose();
+    super.dispose();
+  }
 
   Future<void> _proceedToOtp() async {
     final name = _nameController.text.trim();
@@ -60,13 +71,28 @@ class _A03CitizenRegisterScreenState extends State<A03CitizenRegisterScreen> {
           ),
         );
         Navigator.of(context).pop();
+      } else if (res['resendAfterSeconds'] != null) {
+        final resendAfter = (res['resendAfterSeconds'] as num).toInt();
+        final verified = await Navigator.of(context).push<bool>(
+          MaterialPageRoute(
+            builder: (_) => A04OtpVerificationScreen(
+              phoneNumber: phone,
+              userRole: 'citizen',
+              nextAction: 'register',
+              initialResendAfterSeconds: resendAfter,
+            ),
+          ),
+        );
+        if (verified == true && mounted) {
+          Navigator.of(context).pop();
+        }
       } else {
-        showFailure(context, 'Xác minh số điện thoại chưa bật ở bản demo.');
+        showFailure(context, 'Hệ thống xác minh số điện thoại tạm thời chưa sẵn sàng.');
       }
     } on ApiFailure catch (error) {
       if (!mounted) return;
       if (error.status == 503 || error.code == 'SMS_PROVIDER_NOT_CONFIGURED') {
-        showFailure(context, 'Xác minh số điện thoại chưa bật ở bản demo.');
+        showFailure(context, 'Hệ thống xác minh số điện thoại tạm thời chưa sẵn sàng.');
       } else {
         showFailure(context, error.message);
       }

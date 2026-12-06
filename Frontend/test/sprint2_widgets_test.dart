@@ -86,9 +86,11 @@ void main() {
     await tester.tap(help);
     await tester.pumpAndSettle();
     expect(
-      find.text('Hướng dẫn an toàn chưa có sẵn trong ứng dụng.'),
+      find.text('Kỹ năng an toàn mùa lũ'),
       findsOneWidget,
     );
+    await tester.tap(find.text('Đã hiểu'));
+    await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   });
 

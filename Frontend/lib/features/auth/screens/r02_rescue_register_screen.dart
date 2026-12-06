@@ -1,11 +1,14 @@
 import 'package:flutter/material.dart';
 
+import '../../../core/data/api_client.dart';
 import '../../../core/data/relief_repository.dart';
-import '../../../core/widgets/sync_status.dart';
+import '../../../core/data/vietnam_regions.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../core/widgets/app_button.dart';
 import '../../../core/widgets/app_header.dart';
+import '../../../core/widgets/sync_status.dart';
+import 'a04_otp_verification_screen.dart';
 
 class R02RescueRegisterScreen extends StatefulWidget {
   const R02RescueRegisterScreen({super.key});
@@ -20,250 +23,141 @@ class _R02RescueRegisterScreenState extends State<R02RescueRegisterScreen> {
   final _leaderNameController = TextEditingController();
   final _leaderIdCardController = TextEditingController();
   final _phoneController = TextEditingController();
-  final _areaController = TextEditingController(
-    text: 'Huyện Chương Mỹ, TP. Hà Nội',
-  );
-  final _equipmentController = TextEditingController(
-    text: '02 Thuyền vỏ nhôm gắn máy 25HP, 12 Áo phao đạt chuẩn QCVN, 02 Túi y tế chống nước',
-  );
-  final _boatRegController = TextEditingController(text: 'VN-24-HNI-0889');
+  final _contactPhoneController = TextEditingController();
+  final _communesController = TextEditingController();
+  final _vehiclesController = TextEditingController();
+  final _suppliesController = TextEditingController();
+  final _capabilitiesController = TextEditingController();
+  final _passwordController = TextEditingController();
+  final _confirmPasswordController = TextEditingController();
+
+  String _selectedProvince = vietnamProvinces.first;
   int _membersCount = 4;
   bool _agreedToRegulations = false;
+  bool _obscurePassword = true;
+  bool _isLoading = false;
 
-  final List<Map<String, String>> _proofDocuments = [
-    {
-      'title': 'Giấy đăng kiểm phương tiện thủy nội địa (ĐK-2025/HN)',
-      'law': 'Giấy tờ minh họa, chưa được xác minh',
-      'file': 'Giay_dang_kiem_phuong_tien_thuy.pdf',
-    },
-    {
-      'title': 'Chứng chỉ chuyên môn lái ca-nô/xuồng máy hạng 2',
-      'law': 'Giấy tờ minh họa, chưa được xác minh',
-      'file': 'Chung_chi_lai_phuong_tien_thuy_hang_2.jpg',
-    },
-    {
-      'title': 'Chứng chỉ tập huấn Sơ cấp cứu ban đầu (Chữ thập đỏ)',
-      'law': 'Giấy tờ minh họa, chưa được xác minh',
-      'file': 'Chung_chi_so_cap_cuu_chu_thap_do.pdf',
-    },
-    {
-      'title': 'Bản cam kết tuân thủ điều phối PCTT&TKCN địa phương',
-      'law': 'Giấy tờ minh họa, chưa được xác minh',
-      'file': 'Ban_cam_ket_dieu_phoi_cuu_tro_pctt.pdf',
-    },
-  ];
-
-  void _addProofDocument() {
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: AppColors.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (ctx) => SafeArea(
-        child: ConstrainedBox(
-          constraints: BoxConstraints(
-            maxHeight: MediaQuery.of(ctx).size.height * 0.85,
-          ),
-          child: SingleChildScrollView(
-            physics: const BouncingScrollPhysics(),
-            padding: EdgeInsets.fromLTRB(
-              20,
-              12,
-              20,
-              24 + MediaQuery.of(ctx).viewPadding.bottom,
-            ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Center(
-                  child: Container(
-                    width: 40,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: AppColors.borderSubtle,
-                      borderRadius: BorderRadius.circular(2),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 14),
-                Text(
-                  'Chọn loại tệp minh chứng đính kèm',
-                  style: AppTypography.cardTitle,
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  'Các loại giấy tờ trong hồ sơ minh họa:',
-                  style: AppTypography.secondary,
-                ),
-                const SizedBox(height: 12),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: Container(
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(
-                      color: AppColors.dangerContainer,
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: const Icon(
-                      Icons.picture_as_pdf,
-                      color: AppColors.danger,
-                      size: 22,
-                    ),
-                  ),
-                  title: Text(
-                    'Giấy đăng ký / Đăng kiểm phương tiện',
-                    style: AppTypography.bodyMedium,
-                  ),
-                  subtitle: Text(
-                    'Căn cứ Điều 24, 26 Luật GT Đường thủy',
-                    style: AppTypography.secondary.copyWith(fontSize: 12),
-                  ),
-                  onTap: () {
-                    Navigator.of(ctx).pop();
-                    _attachDoc(
-                      'Giấy đăng kiểm phương tiện thủy',
-                      'Giấy tờ minh họa, chưa được xác minh',
-                      'Dang_kiem_bo_sung.pdf',
-                    );
-                  },
-                ),
-                const Divider(height: 1, color: AppColors.borderSubtle),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: Container(
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(
-                      color: AppColors.primaryContainer,
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: const Icon(
-                      Icons.badge_outlined,
-                      color: AppColors.primaryDark,
-                      size: 22,
-                    ),
-                  ),
-                  title: Text(
-                    'Bằng thuyền trưởng / Lái ca-nô',
-                    style: AppTypography.bodyMedium,
-                  ),
-                  subtitle: Text(
-                    'Cục Đường thủy hoặc Sở GTVT cấp',
-                    style: AppTypography.secondary.copyWith(fontSize: 12),
-                  ),
-                  onTap: () {
-                    Navigator.of(ctx).pop();
-                    _attachDoc(
-                      'Bằng lái ca-nô/xuồng máy',
-                      'Giấy tờ minh họa, chưa được xác minh',
-                      'Bang_lai_bo_sung.jpg',
-                    );
-                  },
-                ),
-                const Divider(height: 1, color: AppColors.borderSubtle),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: Container(
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(
-                      color: AppColors.successContainer,
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: const Icon(
-                      Icons.health_and_safety_outlined,
-                      color: AppColors.success,
-                      size: 22,
-                    ),
-                  ),
-                  title: Text(
-                    'Chứng chỉ Sơ cấp cứu / Cứu đuối nước',
-                    style: AppTypography.bodyMedium,
-                  ),
-                  subtitle: Text(
-                    'Hội Chữ thập đỏ hoặc cơ sở y tế cấp',
-                    style: AppTypography.secondary.copyWith(fontSize: 12),
-                  ),
-                  onTap: () {
-                    Navigator.of(ctx).pop();
-                    _attachDoc(
-                      'Chứng chỉ sơ cấp cứu',
-                      'Hội Chữ thập đỏ',
-                      'So_cap_cuu_bo_sung.pdf',
-                    );
-                  },
-                ),
-                const Divider(height: 1, color: AppColors.borderSubtle),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: Container(
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(
-                      color: AppColors.warningContainer,
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: const Icon(
-                      Icons.camera_alt_outlined,
-                      color: AppColors.warning,
-                      size: 22,
-                    ),
-                  ),
-                  title: Text(
-                    'Ảnh thực tế phương tiện & Áo phao QCVN',
-                    style: AppTypography.bodyMedium,
-                  ),
-                  subtitle: Text(
-                    'Tối thiểu 100% áo phao đủ cho người trên xuồng',
-                    style: AppTypography.secondary.copyWith(fontSize: 12),
-                  ),
-                  onTap: () {
-                    Navigator.of(ctx).pop();
-                    _attachDoc(
-                      'Ảnh thực tế xuồng máy & áo phao',
-                      'QCVN 08:2015/BKHCN',
-                      'Anh_thuc_te_phuong_tien.jpg',
-                    );
-                  },
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
+  @override
+  void dispose() {
+    _teamNameController.dispose();
+    _leaderNameController.dispose();
+    _leaderIdCardController.dispose();
+    _phoneController.dispose();
+    _contactPhoneController.dispose();
+    _communesController.dispose();
+    _vehiclesController.dispose();
+    _suppliesController.dispose();
+    _capabilitiesController.dispose();
+    _passwordController.dispose();
+    _confirmPasswordController.dispose();
+    super.dispose();
   }
 
-  void _attachDoc(String title, String law, String file) {
-    setState(() {
-      _proofDocuments.add({'title': title, 'law': law, 'file': file});
-    });
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text('Đã chọn tài liệu minh họa: $file')));
-  }
+  List<String> _parseCommunes() => _communesController.text
+      .split(RegExp(r'[,;\n]+'))
+      .map((e) => e.trim())
+      .where((e) => e.isNotEmpty)
+      .toList();
 
-  void _removeProofDocument(int index) {
-    setState(() {
-      _proofDocuments.removeAt(index);
-    });
-  }
+  Future<void> _submitRegistration() async {
+    final teamName = _teamNameController.text.trim();
+    final leaderName = _leaderNameController.text.trim();
+    final phone = _phoneController.text.trim();
+    final contactPhone = _contactPhoneController.text.trim().isEmpty
+        ? phone
+        : _contactPhoneController.text.trim();
+    final communes = _parseCommunes();
+    final password = _passwordController.text;
+    final confirm = _confirmPasswordController.text;
 
-  Future<void> _proceedToOtp() async {
-    try {
-      await reliefRepository.api.json(
-        'POST',
-        '/auth/register',
-        body: {'phone': _phoneController.text.trim()},
+    if (teamName.length < 2) {
+      showFailure(context, 'Tên đội cứu hộ cần ít nhất 2 ký tự.');
+      return;
+    }
+    if (leaderName.length < 2) {
+      showFailure(context, 'Họ tên người phụ trách cần ít nhất 2 ký tự.');
+      return;
+    }
+    if (phone.isEmpty) {
+      showFailure(context, 'Vui lòng nhập số điện thoại đăng nhập.');
+      return;
+    }
+    final idNum = _leaderIdCardController.text.trim();
+    if (idNum.isNotEmpty && !RegExp(r'^\d{9}$|^\d{12}$').hasMatch(idNum)) {
+      showFailure(context, 'Số CMND/CCCD nếu nhập phải gồm đúng 9 hoặc 12 chữ số.');
+      return;
+    }
+    if (communes.isEmpty) {
+      showFailure(context, 'Vui lòng nhập ít nhất một xã/phường hoạt động.');
+      return;
+    }
+    if (password.length < 8) {
+      showFailure(context, 'Mật khẩu phải có ít nhất 8 ký tự.');
+      return;
+    }
+    if (password != confirm) {
+      showFailure(context, 'Mật khẩu xác nhận không khớp.');
+      return;
+    }
+    if (!_agreedToRegulations) {
+      showFailure(
+        context,
+        'Vui lòng xác nhận cam kết thông tin trước khi gửi hồ sơ.',
       );
-      if (mounted) {
-        showFailure(
-          context,
-          'Hiện chưa thể đăng ký đội cứu hộ. Hồ sơ chưa được gửi.',
+      return;
+    }
+
+    setState(() => _isLoading = true);
+    try {
+      final res = await reliefRepository.registerTeam({
+        'phone': phone,
+        'password': password,
+        'teamName': teamName,
+        'leaderName': leaderName,
+        'leaderIdNumber': _leaderIdCardController.text.trim(),
+        'contactPhone': contactPhone,
+        'province': _selectedProvince,
+        'communes': communes,
+        'memberCount': _membersCount,
+        'vehicles': _vehiclesController.text.trim(),
+        'supplies': _suppliesController.text.trim(),
+        'capabilities': _capabilitiesController.text.trim(),
+      });
+      if (!mounted) return;
+      if (res['verification'] == 'verified') {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Đã nộp hồ sơ đội cứu hộ. Hãy đăng nhập để tải tài liệu xác minh và theo dõi phê duyệt.',
+            ),
+            backgroundColor: AppColors.primary,
+          ),
         );
+        Navigator.of(context).pop();
+      } else if (res['resendAfterSeconds'] != null) {
+        final verified = await Navigator.of(context).push<bool>(
+          MaterialPageRoute(
+            builder: (_) => A04OtpVerificationScreen(
+              phoneNumber: phone,
+              userRole: 'rescue',
+              nextAction: 'register',
+              initialResendAfterSeconds: (res['resendAfterSeconds'] as num)
+                  .toInt(),
+            ),
+          ),
+        );
+        if (verified == true && mounted) {
+          Navigator.of(context).pop();
+        }
+      } else {
+        showFailure(context, 'Hệ thống xác minh số điện thoại tạm thời chưa sẵn sàng.');
       }
+    } on ApiFailure catch (error) {
+      if (mounted) showFailure(context, error.message);
     } catch (error) {
       if (mounted) showFailure(context, error);
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
@@ -284,40 +178,62 @@ class _R02RescueRegisterScreenState extends State<R02RescueRegisterScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                // Legal Note Banner
+                const SizedBox(height: 4),
+
                 Container(
-                  padding: const EdgeInsets.all(14),
+                  padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(
-                    color: AppColors.primaryContainer,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                      color: AppColors.primary.withOpacity(0.5),
-                    ),
+                    color: AppColors.surface,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: AppColors.borderSubtle),
                   ),
-                  child: Row(
+                  child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Icon(
-                        Icons.gavel_outlined,
-                        color: AppColors.primaryDark,
-                        size: 24,
+                      Text('1. Thông tin đội', style: AppTypography.cardTitle),
+                      const SizedBox(height: 12),
+                      _field(
+                        'Tên đội cứu hộ *',
+                        _teamNameController,
+                        'VD: Đội Cứu trợ Hương Thủy',
+                        Icons.groups_outlined,
                       ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          'Khai thông tin đội, thành viên và phương tiện. Chuẩn bị giấy tờ theo danh sách dưới đây để quản trị viên kiểm tra.',
-                          style: AppTypography.secondary.copyWith(
-                            fontSize: 12,
-                            height: 1.4,
-                          ),
-                        ),
+                      const SizedBox(height: 12),
+                      _field(
+                        'Người phụ trách *',
+                        _leaderNameController,
+                        'VD: Lê Văn Bình',
+                        Icons.person_outline,
+                      ),
+                      const SizedBox(height: 12),
+                      _field(
+                        'Số CCCD người phụ trách (tùy chọn)',
+                        _leaderIdCardController,
+                        'VD: 001092004882',
+                        Icons.badge_outlined,
+                        keyboardType: TextInputType.number,
+                      ),
+                      const SizedBox(height: 12),
+                      _field(
+                        'Số điện thoại đăng nhập *',
+                        _phoneController,
+                        'VD: 0983234567',
+                        Icons.phone_outlined,
+                        keyboardType: TextInputType.phone,
+                      ),
+                      const SizedBox(height: 12),
+                      _field(
+                        'Số điện thoại liên hệ khẩn cấp (nếu khác)',
+                        _contactPhoneController,
+                        'Để trống nếu dùng chung SĐT đăng nhập',
+                        Icons.call_outlined,
+                        keyboardType: TextInputType.phone,
                       ),
                     ],
                   ),
                 ),
                 const SizedBox(height: 16),
 
-                // Team General Info
                 Container(
                   padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(
@@ -329,278 +245,133 @@ class _R02RescueRegisterScreenState extends State<R02RescueRegisterScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        '1. Thông tin đội cứu hộ',
+                        '2. Địa bàn & Năng lực',
                         style: AppTypography.cardTitle,
                       ),
-                      const SizedBox(height: 14),
-
+                      const SizedBox(height: 12),
                       Text(
-                        'Tên đội cứu hộ',
+                        'Tỉnh / Thành phố hoạt động *',
                         style: AppTypography.secondaryMedium,
                       ),
                       const SizedBox(height: 6),
-                      TextField(
-                        controller: _teamNameController,
-                        style: AppTypography.body,
-                        decoration: const InputDecoration(
-                          hintText: 'VD: Đội Cứu trợ Tình nguyện Hương Thủy',
-                          prefixIcon: Icon(Icons.groups_outlined),
-                        ),
+                      DropdownButtonFormField<String>(
+                        initialValue: _selectedProvince,
+                        isExpanded: true,
+                        items: vietnamProvinces
+                            .map(
+                              (p) => DropdownMenuItem(
+                                value: p,
+                                child: Text(p, overflow: TextOverflow.ellipsis),
+                              ),
+                            )
+                            .toList(),
+                        onChanged: (v) {
+                          if (v != null) setState(() => _selectedProvince = v);
+                        },
                       ),
-                      const SizedBox(height: 14),
-
+                      const SizedBox(height: 12),
+                      _field(
+                        'Xã / Phường / Khu vực phụ trách (cách nhau bằng dấu phẩy) *',
+                        _communesController,
+                        'VD: Xã Nam Phương Tiến, Xã Tân Tiến',
+                        Icons.location_on_outlined,
+                      ),
+                      const SizedBox(height: 12),
                       Text(
-                        'Họ và tên người đại diện',
-                        style: AppTypography.secondaryMedium,
-                      ),
-                      const SizedBox(height: 6),
-                      TextField(
-                        controller: _leaderNameController,
-                        style: AppTypography.body,
-                        decoration: const InputDecoration(
-                          hintText: 'VD: Lê Văn Bình',
-                          prefixIcon: Icon(Icons.person_outline),
-                        ),
-                      ),
-                      const SizedBox(height: 14),
-
-                      Text(
-                        'Số căn cước của người đại diện',
-                        style: AppTypography.secondaryMedium,
-                      ),
-                      const SizedBox(height: 6),
-                      TextField(
-                        controller: _leaderIdCardController,
-                        keyboardType: TextInputType.number,
-                        style: AppTypography.body,
-                        decoration: const InputDecoration(
-                          hintText: 'VD: 001092004882',
-                          prefixIcon: Icon(Icons.badge_outlined),
-                        ),
-                      ),
-                      const SizedBox(height: 14),
-
-                      Text(
-                        'Số điện thoại liên hệ của đội',
-                        style: AppTypography.secondaryMedium,
-                      ),
-                      const SizedBox(height: 6),
-                      TextField(
-                        controller: _phoneController,
-                        keyboardType: TextInputType.phone,
-                        style: AppTypography.body,
-                        decoration: const InputDecoration(
-                          hintText: 'VD: 0983 234 567',
-                          prefixIcon: Icon(Icons.phone_outlined),
-                        ),
-                      ),
-                      const SizedBox(height: 14),
-
-                      Text(
-                        'Địa bàn hoạt động',
-                        style: AppTypography.secondaryMedium,
-                      ),
-                      const SizedBox(height: 6),
-                      TextField(
-                        controller: _areaController,
-                        style: AppTypography.body,
-                        decoration: const InputDecoration(
-                          prefixIcon: Icon(Icons.location_on_outlined),
-                        ),
-                      ),
-                      const SizedBox(height: 14),
-
-                      Text(
-                        'Số thành viên tham gia cứu hộ',
+                        'Số thành viên tham gia',
                         style: AppTypography.secondaryMedium,
                       ),
                       const SizedBox(height: 6),
                       Row(
                         children: [
                           IconButton(
-                            icon: const Icon(
-                              Icons.remove_circle_outline,
-                              color: AppColors.primary,
-                            ),
-                            onPressed: () {
-                              if (_membersCount > 2) {
-                                setState(() => _membersCount--);
-                              }
-                            },
+                            onPressed: _membersCount > 1
+                                ? () => setState(() => _membersCount--)
+                                : null,
+                            icon: const Icon(Icons.remove_circle_outline),
                           ),
                           Text(
-                            '$_membersCount thành viên',
-                            style: AppTypography.cardTitle,
+                            '$_membersCount người',
+                            style: AppTypography.bodyMedium,
                           ),
                           IconButton(
-                            icon: const Icon(
-                              Icons.add_circle_outline,
-                              color: AppColors.primary,
-                            ),
-                            onPressed: () {
-                              if (_membersCount < 50) {
-                                setState(() => _membersCount++);
-                              }
-                            },
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 20),
-
-                // Equipment & Capacity Proof (BẮT BUỘC THEO LUẬT)
-                Container(
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: AppColors.surface,
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(
-                      color: AppColors.primary.withOpacity(0.5),
-                    ),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          const Icon(
-                            Icons.verified_user_outlined,
-                            color: AppColors.primary,
-                            size: 24,
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              '2. Phương tiện và giấy tờ',
-                              style: AppTypography.cardTitle,
-                            ),
+                            onPressed: _membersCount < 500
+                                ? () => setState(() => _membersCount++)
+                                : null,
+                            icon: const Icon(Icons.add_circle_outline),
                           ),
                         ],
                       ),
                       const SizedBox(height: 8),
-                      Text(
-                        'Hồ sơ giúp quản trị viên kiểm tra năng lực và phương tiện của đội trước khi xét duyệt.',
-                        style: AppTypography.secondary,
+                      _field(
+                        'Phương tiện của đội',
+                        _vehiclesController,
+                        'VD: 02 xuồng máy 25HP, 01 xe bán tải',
+                        Icons.directions_boat_outlined,
                       ),
-                      const SizedBox(height: 14),
-
-                      Text(
-                        'Phương tiện và biển số đăng ký',
-                        style: AppTypography.secondaryMedium,
+                      const SizedBox(height: 12),
+                      _field(
+                        'Vật tư & Trang thiết bị',
+                        _suppliesController,
+                        'VD: 12 áo phao, 02 túi y tế chống nước',
+                        Icons.inventory_2_outlined,
                       ),
-                      const SizedBox(height: 6),
-                      TextField(
-                        controller: _boatRegController,
-                        style: AppTypography.body,
-                        decoration: const InputDecoration(
-                          hintText: 'Biển số đăng kiểm (VD: VN-24-HNI-0889)',
-                          prefixIcon: Icon(Icons.directions_boat_outlined),
-                        ),
-                      ),
-                      const SizedBox(height: 14),
-
-                      Text(
-                        'Trang thiết bị an toàn trên phương tiện',
-                        style: AppTypography.secondaryMedium,
-                      ),
-                      const SizedBox(height: 6),
-                      TextField(
-                        controller: _equipmentController,
-                        maxLines: 2,
-                        style: AppTypography.body,
-                        decoration: const InputDecoration(
-                          hintText: 'Loại xuồng máy, số áo phao QCVN, phao tròn, túi y tế, bộ đàm...',
-                        ),
-                      ),
-                      const SizedBox(height: 16),
-
-                      Text(
-                        'Tài liệu đã chọn (${_proofDocuments.length})',
-                        style: AppTypography.secondaryMedium,
-                      ),
-                      const SizedBox(height: 8),
-
-                      ..._proofDocuments.asMap().entries.map((entry) {
-                        final idx = entry.key;
-                        final doc = entry.value;
-                        return Container(
-                          margin: const EdgeInsets.only(bottom: 8),
-                          padding: const EdgeInsets.all(12),
-                          decoration: BoxDecoration(
-                            color: AppColors.surfaceContainerLow,
-                            borderRadius: BorderRadius.circular(10),
-                            border: Border.all(color: AppColors.borderSubtle),
-                          ),
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              const Icon(
-                                Icons.assignment_turned_in_outlined,
-                                color: AppColors.primary,
-                                size: 22,
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      doc['title']!,
-                                      style: AppTypography.bodyMedium.copyWith(
-                                        fontSize: 14,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      'Ghi chú: ${doc['law']}',
-                                      style: AppTypography.secondary.copyWith(
-                                        fontSize: 12,
-                                        color: AppColors.primaryDark,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      'Tệp đính kèm: ${doc['file']}',
-                                      style: AppTypography.secondary.copyWith(
-                                        fontSize: 11,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              IconButton(
-                                icon: const Icon(
-                                  Icons.close,
-                                  color: AppColors.danger,
-                                  size: 20,
-                                ),
-                                onPressed: () => _removeProofDocument(idx),
-                              ),
-                            ],
-                          ),
-                        );
-                      }),
-
-                      const SizedBox(height: 8),
-                      OutlinedButton.icon(
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: AppColors.primary,
-                          side: const BorderSide(color: AppColors.primary),
-                          minimumSize: const Size(double.infinity, 48),
-                        ),
-                        icon: const Icon(Icons.upload_file),
-                        label: const Text('Chọn tài liệu minh họa'),
-                        onPressed: _addProofDocument,
+                      const SizedBox(height: 12),
+                      _field(
+                        'Năng lực chuyên môn',
+                        _capabilitiesController,
+                        'VD: Sơ tán lũ sâu, sơ cấp cứu, cứu đuối',
+                        Icons.health_and_safety_outlined,
                       ),
                     ],
                   ),
                 ),
                 const SizedBox(height: 16),
 
-                // Legal Commitment Checkbox
+                Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: AppColors.surface,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: AppColors.borderSubtle),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('3. Mật khẩu', style: AppTypography.cardTitle),
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: _passwordController,
+                        obscureText: _obscurePassword,
+                        decoration: InputDecoration(
+                          hintText: 'Tối thiểu 8 ký tự',
+                          prefixIcon: const Icon(Icons.lock_outline),
+                          suffixIcon: IconButton(
+                            icon: Icon(
+                              _obscurePassword
+                                  ? Icons.visibility_off
+                                  : Icons.visibility,
+                            ),
+                            onPressed: () => setState(
+                              () => _obscurePassword = !_obscurePassword,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: _confirmPasswordController,
+                        obscureText: _obscurePassword,
+                        decoration: const InputDecoration(
+                          hintText: 'Nhập lại mật khẩu',
+                          prefixIcon: Icon(Icons.lock_outline),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 16),
+
                 Container(
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
@@ -619,7 +390,7 @@ class _R02RescueRegisterScreenState extends State<R02RescueRegisterScreen> {
                       ),
                       Expanded(
                         child: Text(
-                          'Tôi xác nhận thông tin đã khai là đúng. Hồ sơ sẽ được kiểm tra trước khi đội được duyệt.',
+                          'Tôi xác nhận thông tin đã khai là trung thực. Hồ sơ sẽ được quản trị viên kiểm tra trước khi đội được cấp quyền nhận nhiệm vụ.',
                           style: AppTypography.secondary.copyWith(
                             fontSize: 12,
                             height: 1.4,
@@ -629,33 +400,48 @@ class _R02RescueRegisterScreenState extends State<R02RescueRegisterScreen> {
                     ],
                   ),
                 ),
-                const SizedBox(height: 24),
+                const SizedBox(height: 20),
 
-                // Submit & OTP
                 AppButton(
-                  text: 'Tiếp tục',
-                  icon: Icons.arrow_forward,
-                  onPressed: _proceedToOtp,
+                  text: 'Gửi hồ sơ đăng ký',
+                  icon: Icons.send,
+                  isLoading: _isLoading,
+                  onPressed: _agreedToRegulations ? _submitRegistration : null,
                 ),
-                const SizedBox(height: 16),
-
+                const SizedBox(height: 12),
                 Center(
                   child: TextButton(
                     onPressed: () => Navigator.of(context).pop(),
-                    child: Text(
-                      'Đã có tài khoản? Đăng nhập',
-                      style: AppTypography.secondaryMedium.copyWith(
-                        color: AppColors.primary,
-                      ),
-                    ),
+                    child: const Text('Đã có tài khoản? Đăng nhập'),
                   ),
                 ),
-                const SizedBox(height: 24),
               ],
             ),
           ),
         ),
       ),
+    );
+  }
+
+  Widget _field(
+    String label,
+    TextEditingController ctrl,
+    String hint,
+    IconData icon, {
+    TextInputType? keyboardType,
+  }) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(label, style: AppTypography.secondaryMedium),
+        const SizedBox(height: 6),
+        TextField(
+          controller: ctrl,
+          keyboardType: keyboardType,
+          style: AppTypography.body,
+          decoration: InputDecoration(hintText: hint, prefixIcon: Icon(icon)),
+        ),
+      ],
     );
   }
 }

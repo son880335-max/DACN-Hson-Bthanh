@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
 
+import '../../../core/data/api_client.dart';
+import '../../../core/data/relief_repository.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../core/widgets/app_header.dart';
+import '../../../core/widgets/sync_status.dart';
 import 'm08_admin_team_detail_approval_screen.dart';
 
 class M07AdminPendingTeamsScreen extends StatefulWidget {
@@ -15,253 +18,184 @@ class M07AdminPendingTeamsScreen extends StatefulWidget {
 
 class _M07AdminPendingTeamsScreenState
     extends State<M07AdminPendingTeamsScreen> {
-  final List<Map<String, dynamic>> _teams = [
-    {
-      'id': 'TEAM-DK-04',
-      'name': 'Đội Cứu trợ Tình nguyện Sao Vàng',
-      'leader': 'Trần Văn Mạnh • 0988 123 456',
-      'members': 4,
-      'equipment': '02 Thuyền hơi gắn máy 15HP, 10 áo phao, 02 túi y tế',
-      'certification': 'Chứng chỉ cứu hộ đường thủy & Sơ cấp cứu Chữ thập đỏ',
-      'status': 'pending',
-    },
-    {
-      'id': 'TEAM-DK-05',
-      'name': 'Câu lạc bộ Ca-nô Sông Đáy',
-      'leader': 'Vũ Hữu Đạt • 0914 998 776',
-      'members': 3,
-      'equipment': '01 Ca-nô vỏ nhôm 25HP, 06 áo phao',
-      'certification': 'Bằng lái tàu thuyền dân dụng hạng 2',
-      'status': 'pending',
-    },
-    {
-      'id': 'TEAM-HT-01',
-      'name': 'Đội Cứu trợ Hương Thủy',
-      'leader': 'Lê Văn Bình • 0983 234 567',
-      'members': 4,
-      'equipment': '02 Thuyền cao su, 01 xe bán tải, 12 áo phao',
-      'certification': 'Đã xác minh đầy đủ điều kiện an toàn',
-      'status': 'approved',
-    },
-  ];
+  String? _statusFilter = 'pending';
+  List<Map<String, dynamic>> _teams = [];
+  bool _loading = true;
 
-  void _openTeamDetail(int index) {
-    Navigator.of(context).push(
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() => _loading = true);
+    try {
+      final list = await reliefRepository.adminListTeams(status: _statusFilter);
+      if (!mounted) return;
+      setState(() => _teams = list);
+    } on ApiFailure catch (e) {
+      if (mounted) showFailure(context, e.message);
+    } catch (e) {
+      if (mounted) showFailure(context, e);
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _openTeamDetail(String teamId) async {
+    final changed = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
-        builder: (_) => M08AdminTeamDetailApprovalScreen(
-          teamData: _teams[index],
-          onStatusChanged: (newStatus) {
-            setState(() {
-              _teams[index]['status'] = newStatus;
-            });
-          },
-        ),
+        builder: (_) => M08AdminTeamDetailApprovalScreen(teamId: teamId),
       ),
     );
+    if (changed == true) await _load();
   }
 
-  void _approveTeam(int index) {
-    setState(() {
-      _teams[index]['status'] = 'approved';
-    });
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        backgroundColor: AppColors.primary,
-        content: Text(
-          'Đã phê duyệt và kích hoạt tài khoản cho ${_teams[index]['name']}!',
-        ),
-      ),
-    );
-  }
+  String _statusLabel(String s) => switch (s) {
+    'approved' => 'Đã duyệt',
+    'rejected' => 'Từ chối',
+    'suspended' => 'Tạm đình chỉ',
+    _ => 'Chờ duyệt',
+  };
 
-  void _rejectTeam(int index) {
-    setState(() {
-      _teams[index]['status'] = 'rejected';
-    });
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        backgroundColor: AppColors.danger,
-        content: Text('Đã từ chối hồ sơ ${_teams[index]['name']}.'),
-      ),
-    );
-  }
+  Color _statusBg(String s) => switch (s) {
+    'approved' => AppColors.successContainer,
+    'rejected' || 'suspended' => AppColors.dangerContainer,
+    _ => AppColors.warningContainer,
+  };
+
+  Color _statusFg(String s) => switch (s) {
+    'approved' => AppColors.success,
+    'rejected' || 'suspended' => AppColors.danger,
+    _ => AppColors.warning,
+  };
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: AppColors.canvas,
-      appBar: const AppHeader(
-        title: 'Duyệt đội cứu hộ (minh họa)',
+      appBar: AppHeader(
+        title: 'Quản lý đội cứu hộ',
         showBackButton: false,
+        actions: [
+          IconButton(
+            tooltip: 'Tải lại',
+            icon: const Icon(Icons.refresh),
+            onPressed: _load,
+          ),
+        ],
       ),
       body: SafeArea(
-        child: ListView.separated(
-          padding: const EdgeInsets.all(16),
-          itemCount: _teams.length,
-          separatorBuilder: (_, __) => const SizedBox(height: 14),
-          itemBuilder: (context, index) {
-            final team = _teams[index];
-            final isPending = team['status'] == 'pending';
-            final isApproved = team['status'] == 'approved';
-
-            return Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: AppColors.surface,
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: AppColors.borderSubtle),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+        child: Column(
+          children: [
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+              child: Row(
                 children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Text(
-                        team['id'] as String,
-                        style: AppTypography.cardTitle.copyWith(
-                          color: AppColors.primaryDark,
-                        ),
+                  for (final item in <String?, String>{
+                    'pending': 'Chờ duyệt',
+                    'approved': 'Đã duyệt',
+                    'rejected': 'Từ chối',
+                    'suspended': 'Đình chỉ',
+                    null: 'Tất cả',
+                  }.entries)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: ChoiceChip(
+                        label: Text(item.value),
+                        selected: _statusFilter == item.key,
+                        onSelected: (_) {
+                          setState(() => _statusFilter = item.key);
+                          _load();
+                        },
                       ),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 4,
-                        ),
-                        decoration: BoxDecoration(
-                          color: isApproved
-                              ? AppColors.successContainer
-                              : isPending
-                              ? AppColors.warningContainer
-                              : AppColors.dangerContainer,
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: Text(
-                          isApproved
-                              ? 'Đã phê duyệt'
-                              : isPending
-                              ? 'Chờ duyệt'
-                              : 'Từ chối',
-                          style: AppTypography.chip.copyWith(
-                            color: isApproved
-                                ? AppColors.success
-                                : isPending
-                                ? AppColors.warning
-                                : AppColors.danger,
-                            fontSize: 12,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Text(team['name'] as String, style: AppTypography.cardTitle),
-                  const SizedBox(height: 4),
-                  Text(
-                    'Trưởng đội: ${team['leader']}',
-                    style: AppTypography.bodyMedium,
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    'Nhân sự: ${team['members']} thành viên',
-                    style: AppTypography.secondary,
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    'Phương tiện: ${team['equipment']}',
-                    style: AppTypography.secondary,
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    'Năng lực: ${team['certification']}',
-                    style: AppTypography.secondaryMedium.copyWith(
-                      color: AppColors.primaryDark,
-                    ),
-                  ),
-                  const Divider(height: 16, color: AppColors.borderSubtle),
-
-                  // View full profile & proofs button
-                  SizedBox(
-                    width: double.infinity,
-                    child: OutlinedButton.icon(
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: AppColors.primary,
-                        side: const BorderSide(color: AppColors.primary),
-                        padding: const EdgeInsets.symmetric(vertical: 10),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                      ),
-                      icon: const Icon(Icons.file_present_outlined, size: 18),
-                      label: const Text('Xem hồ sơ và giấy tờ'),
-                      onPressed: () => _openTeamDetail(index),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-
-                  if (isPending)
-                    Row(
-                      children: [
-                        Expanded(
-                          child: OutlinedButton(
-                            style: OutlinedButton.styleFrom(
-                              foregroundColor: AppColors.danger,
-                              side: const BorderSide(color: AppColors.danger),
-                              padding: const EdgeInsets.symmetric(vertical: 12),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                            ),
-                            onPressed: () => _rejectTeam(index),
-                            child: const Text('Từ chối'),
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: ElevatedButton(
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: AppColors.primary,
-                              foregroundColor: Colors.white,
-                              padding: const EdgeInsets.symmetric(vertical: 12),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                            ),
-                            onPressed: () => _approveTeam(index),
-                            child: const Text('Duyệt hồ sơ'),
-                          ),
-                        ),
-                      ],
-                    )
-                  else
-                    Row(
-                      children: [
-                        Icon(
-                          isApproved ? Icons.verified : Icons.cancel,
-                          color: isApproved
-                              ? AppColors.success
-                              : AppColors.danger,
-                          size: 20,
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            isApproved
-                                ? 'Đội đã sẵn sàng nhận nhiệm vụ cứu hộ'
-                                : 'Hồ sơ chưa đạt yêu cầu an toàn kỹ thuật',
-                            style: AppTypography.secondaryMedium.copyWith(
-                              color: isApproved
-                                  ? AppColors.success
-                                  : AppColors.danger,
-                            ),
-                          ),
-                        ),
-                      ],
                     ),
                 ],
               ),
-            );
-          },
+            ),
+            if (_loading) const LinearProgressIndicator(),
+            Expanded(
+              child: _teams.isEmpty && !_loading
+                  ? Center(
+                      child: Text(
+                        'Không có hồ sơ đội nào trong mục này.',
+                        style: AppTypography.body,
+                      ),
+                    )
+                  : ListView.separated(
+                      padding: const EdgeInsets.all(16),
+                      itemCount: _teams.length,
+                      separatorBuilder: (_, __) => const SizedBox(height: 12),
+                      itemBuilder: (context, index) {
+                        final team = _teams[index];
+                        final status = (team['status'] ?? 'pending').toString();
+                        final communes = (team['communes'] as List? ?? [])
+                            .join(', ');
+                        return InkWell(
+                          onTap: () => _openTeamDetail(team['accountId']),
+                          borderRadius: BorderRadius.circular(16),
+                          child: Container(
+                            padding: const EdgeInsets.all(16),
+                            decoration: BoxDecoration(
+                              color: AppColors.surface,
+                              borderRadius: BorderRadius.circular(16),
+                              border: Border.all(color: AppColors.borderSubtle),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: Text(
+                                        team['teamName'] ?? '',
+                                        style: AppTypography.cardTitle,
+                                      ),
+                                    ),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 4,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: _statusBg(status),
+                                        borderRadius: BorderRadius.circular(6),
+                                      ),
+                                      child: Text(
+                                        _statusLabel(status),
+                                        style: AppTypography.chip.copyWith(
+                                          color: _statusFg(status),
+                                          fontSize: 12,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 6),
+                                Text(
+                                  'Phụ trách: ${team['leaderName']} • ${team['contactPhone']}',
+                                  style: AppTypography.secondary,
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  'Địa bàn: ${team['province']}${communes.isNotEmpty ? ' ($communes)' : ''}',
+                                  style: AppTypography.body,
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  '${team['memberCount'] ?? 1} thành viên • ${team['documentCount'] ?? 0} tệp minh chứng',
+                                  style: AppTypography.secondary,
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+            ),
+          ],
         ),
       ),
     );
