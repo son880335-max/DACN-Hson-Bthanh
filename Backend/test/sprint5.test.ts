@@ -40,8 +40,8 @@ const send = (method: string, url: string, token?: string, payload?: unknown, re
 async function seedAccount(name: string, phone: string, role: 'citizen' | 'rescue' | 'admin', permissions: string[] = []) {
   const id = randomUUID();
   await db.pool.query(
-    `INSERT INTO accounts(id,phone,display_name,password_hash,role,permissions,phone_verified_at,team_approved,is_test_account)
-     VALUES($1,$2,$3,$4,$5,$6,clock_timestamp(),$7,true)
+    `INSERT INTO accounts(id,phone,display_name,password_hash,role,permissions,phone_verified_at,team_approved,is_test_account,consent_version,consented_at,consent_withdrawn_at)
+     VALUES($1,$2,$3,$4,$5,$6,clock_timestamp(),$7,true,'2026.1',clock_timestamp(),NULL)
      ON CONFLICT(phone) DO UPDATE SET
        display_name = EXCLUDED.display_name,
        password_hash = EXCLUDED.password_hash,
@@ -49,6 +49,9 @@ async function seedAccount(name: string, phone: string, role: 'citizen' | 'rescu
        permissions = EXCLUDED.permissions,
        phone_verified_at = EXCLUDED.phone_verified_at,
        team_approved = EXCLUDED.team_approved,
+       consent_version = '2026.1',
+       consented_at = COALESCE(accounts.consented_at, clock_timestamp()),
+       consent_withdrawn_at = NULL,
        locked_at = NULL
      RETURNING id`,
     [id, phone, name, await hash(pw, passwordOptions), role, permissions, role === 'rescue'],

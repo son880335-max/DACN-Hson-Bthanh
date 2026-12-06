@@ -29,10 +29,10 @@ const send = (method: string, url: string, token?: string, payload?: unknown, re
   method: method as any, url: '/api/v1' + url, payload: payload as any,
   headers: { ...(token ? { authorization: 'Bearer ' + token } : {}), ...(revision ? { 'if-match': `"${revision}"` } : {}) },
 });
-async function account(name: string, phone: string, role = 'citizen', permissions: string[] = []) {
+async function account(name: string, phone: string, role = 'citizen', permissions: string[] = [], consented = true) {
   const id = randomUUID(); ids[name] = id;
-  await db.pool.query(`INSERT INTO accounts(id,phone,display_name,password_hash,role,permissions,phone_verified_at,team_approved,is_test_account)
-    VALUES($1,$2,$3,$4,$5,$6,now(),$7,true)`, [id, phone, name, await hash(password, passwordOptions), role, permissions, role === 'rescue']);
+  await db.pool.query(`INSERT INTO accounts(id,phone,display_name,password_hash,role,permissions,phone_verified_at,team_approved,is_test_account,consent_version,consented_at)
+    VALUES($1,$2,$3,$4,$5,$6,now(),$7,true,$8,$9)`, [id, phone, name, await hash(password, passwordOptions), role, permissions, role === 'rescue', consented ? '2026.1' : null, consented ? new Date() : null]);
   const result = await send('POST', '/auth/login', undefined, { phone, password });
   assert.equal(result.statusCode, 201, result.body);
   return result.json().token as string;
@@ -84,7 +84,7 @@ test('Sprint 3: redact waiting tasks, link owners, serialize competing claims, t
   assert.equal(queue.statusCode,200,queue.body);
   const [summary]=queue.json().items;
   assert.deepEqual(queue.json().items.map((r:any)=>r.id),[primary]);
-  assert.deepEqual(Object.keys(summary).sort(),['distanceKm','id','people','revision','status','types','urgency','verification']);
+  assert.deepEqual(Object.keys(summary).sort(),['distanceKm','id','isEmergency','legalBasis','people','revision','status','types','urgency','verification']);
   assert.equal(summary.people,4);
   assert.equal((await list('waiting',rescue,'&lat=10&lon=10&km=5')).json().items.length,0);
   const [a,b]=await Promise.all([action(primary,rescue,2,{action:'claim'}),action(primary,secondTeam,2,{action:'claim'})]);

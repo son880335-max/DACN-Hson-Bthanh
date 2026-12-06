@@ -73,12 +73,28 @@ void main() {
     expect(find.text('Mật khẩu xác nhận không khớp.'), findsOneWidget);
     await tester.pump(const Duration(seconds: 4));
 
-    // Mật khẩu khớp -> đăng ký thành công với verified
+    // Mật khẩu khớp nhưng chưa đồng ý Chính sách BVDLCN -> bị chặn trước khi gọi API
     await tester.enterText(find.byType(TextField).at(4), 'Password123!');
+    await tester.tap(find.text('Tiếp tục'));
+    await tester.pumpAndSettle();
+    expect(lastPath, isNull);
+    expect(
+      find.text('Vui lòng đồng ý Chính sách bảo vệ dữ liệu cá nhân trước khi đăng ký.'),
+      findsOneWidget,
+    );
+    await tester.pump(const Duration(seconds: 4));
+
+    // Tích đồng ý chính sách -> đăng ký thành công với consentVersion
+    final consentCheckbox = find.byType(Checkbox);
+    await tester.ensureVisible(consentCheckbox);
+    await tester.tap(consentCheckbox);
+    await tester.pumpAndSettle();
+
     await tester.tap(find.text('Tiếp tục'));
     await tester.pumpAndSettle();
     expect(lastPath, contains('/auth/register'));
     expect(lastBody, contains('0912345678'));
+    expect(lastBody, contains('"consentVersion":"2026.1"'));
   });
 
   testWidgets('A03CitizenRegisterScreen handles pending verification notice in demo', (tester) async {
@@ -106,6 +122,10 @@ void main() {
     await tester.enterText(find.byType(TextField).at(1), '0987654321');
     await tester.enterText(find.byType(TextField).at(3), 'pending-user-pass123');
     await tester.enterText(find.byType(TextField).at(4), 'pending-user-pass123');
+    final consentCheckbox = find.byType(Checkbox);
+    await tester.ensureVisible(consentCheckbox);
+    await tester.tap(consentCheckbox);
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Tiếp tục'));
     await tester.pumpAndSettle();
     expect(find.text('Hệ thống xác minh số điện thoại tạm thời chưa sẵn sàng.'), findsOneWidget);

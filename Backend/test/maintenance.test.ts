@@ -98,6 +98,9 @@ test('runMaintenance dry-run counts items, and live run deletes aged sessions, r
   // Database DELETE / UPDATE statements should have been executed
   assert.ok(executedSql.some(sql => sql.includes('DELETE FROM sessions')));
   assert.ok(executedSql.some(sql => sql.includes('DELETE FROM operation_receipts')));
-  assert.ok(executedSql.some(sql => sql.includes('UPDATE relief_requests')));
+  const piiSql = executedSql.find(sql => sql.includes('UPDATE relief_requests'));
+  assert.ok(piiSql, 'Must execute UPDATE relief_requests for PII redaction');
+  assert.ok(piiSql.includes("- 'specialNotes'"), 'Must strip specialNotes health/care field per Luật BVDLCN 2025');
+  assert.ok(piiSql.includes("- 'specialNeedsNote'"), 'Must also strip legacy specialNeedsNote key');
   assert.ok(executedSql.some(sql => sql.includes('DELETE FROM evidence')));
 });
