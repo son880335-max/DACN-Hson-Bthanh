@@ -244,13 +244,15 @@ test('Rescue offline-bundle never returns completed, cancelled, or invalid tasks
   const idInvalid = (await send('POST', '/requests', c2.token, { operationId: randomUUID(), data: baseRequestData() })).json().requestId;
   const idCompleted = (await send('POST', '/requests', c3.token, { operationId: randomUUID(), data: baseRequestData() })).json().requestId;
 
-  await db.pool.query("UPDATE relief_requests SET verification='valid', stage='accepted' WHERE id = ANY($1::uuid[])", [[idActive, idInvalid, idCompleted]]);
-  for (const reqId of [idActive, idInvalid, idCompleted]) {
-    await db.pool.query('INSERT INTO assignments(id, request_id, rescuer_id) VALUES($1, $2, $3)', [randomUUID(), reqId, rescue.id]);
-  }
-  await db.pool.query("UPDATE relief_requests SET verification='invalid' WHERE id=$1", [idInvalid]);
-  await db.pool.query("UPDATE relief_requests SET stage='completed' WHERE id=$1", [idCompleted]);
-  await db.pool.query('UPDATE assignments SET ended_at=clock_timestamp() WHERE request_id=$1', [idCompleted]);
+  await db.transaction(async sql => {
+    await sql.query("UPDATE relief_requests SET verification='valid', stage='accepted' WHERE id = ANY($1::uuid[])", [[idActive, idInvalid, idCompleted]]);
+    for (const reqId of [idActive, idInvalid, idCompleted]) {
+      await sql.query('INSERT INTO assignments(id, request_id, rescuer_id) VALUES($1, $2, $3)', [randomUUID(), reqId, rescue.id]);
+    }
+    await sql.query("UPDATE relief_requests SET verification='invalid' WHERE id=$1", [idInvalid]);
+    await sql.query("UPDATE relief_requests SET stage='completed' WHERE id=$1", [idCompleted]);
+    await sql.query('UPDATE assignments SET ended_at=clock_timestamp() WHERE request_id=$1', [idCompleted]);
+  });
 
   const bundleRes = await send('GET', '/dispatch/offline-bundle', rescue.token);
   assert.equal(bundleRes.statusCode, 200, bundleRes.body);
@@ -261,7 +263,7 @@ test('Rescue offline-bundle never returns completed, cancelled, or invalid tasks
 });
 
 test('BVDLCN 2025: maintenance strips specialNotes, append-only triggers on audit tables, my-data, withdraw consent, delete account', async () => {
-  await db.pool.query('TRUNCATE operation_receipts,notices,fraud_reports,request_history,evidence,assignments,relief_requests RESTART IDENTITY CASCADE');
+  await db.pool.query('TRUNCATE accounts,operation_receipts,notices,fraud_reports,request_history,evidence,assignments,relief_requests RESTART IDENTITY CASCADE');
   const cit = await seedAccount('PDPL Citizen', '+84911000401', 'citizen');
   const rescue = await seedAccount('PDPL Rescue', '+84911000402', 'rescue');
   const admin1 = await seedAccount('PDPL Admin 1', '+84911000403', 'admin', [...ADMIN_PERMISSIONS]);
@@ -355,6 +357,8 @@ test('BVDLCN 2025: maintenance strips specialNotes, append-only triggers on audi
   await db.pool.query(
     `UPDATE relief_requests
      SET stage='completed',
+         cancelled_at = NULL,
+         pii_redacted_at = NULL,
          updated_at = clock_timestamp() - interval '91 days',
          data = data || '{"specialNeedsNote":"Legacy note"}'::jsonb
      WHERE id=$1`,
@@ -445,9 +449,13 @@ test('Rescue team constraints & security: suspend/lock auto-releases tasks, last
   const reqAfterLock = (await send('GET', `/requests/${reqId}`, admin.token)).json();
   assert.equal(reqAfterLock.stage, 'waiting');
 
-  // Unlock team, verify identity change moves approved team back to pending & team_approved=false
+  // Unlock team, verify locked session was revoked and identity change moves approved team back to pending & team_approved=false
   await send('POST', `/admin/accounts/${teamId}/unlock`, admin.token, { reason: 'Mở lại' });
-  const updateIdentity = await send('PUT', '/teams/me', teamToken, {
+  assert.equal((await send('GET', '/auth/me', teamToken)).statusCode, 401);
+  const relogin = await send('POST', '/auth/login', undefined, { phone: teamPhone, password: 'TeamPassword123!' });
+  assert.equal(relogin.statusCode, 201, relogin.body);
+  const teamToken2 = relogin.json().token as string;
+  const updateIdentity = await send('PUT', '/teams/me', teamToken2, {
     teamName: 'Đội An Toàn 01 Đã Đổi Tên',
     leaderName: 'Trần Văn Minh',
     leaderIdNumber: '001092004882',
@@ -458,7 +466,7 @@ test('Rescue team constraints & security: suspend/lock auto-releases tasks, last
   });
   assert.equal(updateIdentity.statusCode, 200, updateIdentity.body);
   assert.equal(updateIdentity.json().status, 'pending');
-  assert.equal((await send('GET', '/dispatch?mode=waiting', teamToken)).statusCode, 403);
+  assert.equal((await send('GET', '/dispatch?mode=waiting', teamToken2)).statusCode, 403);
 
   // 4. createHazard with severity='danger' creates flood_alert notice (request_id=NULL) for active verified citizen
   const hazRes = await send('POST', '/map/hazards', admin.token, {

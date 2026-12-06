@@ -155,8 +155,8 @@ export class AuthService {
         const passwordHash = await hash(data.password, passwordOptions);
         await this.db.pool.query(
           `INSERT INTO accounts(id,phone,display_name,password_hash,role,permissions,is_test_account,consent_version,consented_at,consent_withdrawn_at)
-           VALUES($1,$2,$3,$4,$5,$6,$7,$8,CASE WHEN $8 IS NOT NULL THEN clock_timestamp() ELSE NULL END,NULL)`,
-          [accountId, phone, data.displayName, passwordHash, 'citizen', [], this.config.NODE_ENV !== 'production', data.consentVersion ?? null]
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,NULL)`,
+          [accountId, phone, data.displayName, passwordHash, 'citizen', [], this.config.NODE_ENV !== 'production', data.consentVersion ?? null, data.consentVersion ? new Date() : null]
         );
       }
       const otpMeta = await this.issueOtp(phone, 'register', canSend);
@@ -173,8 +173,8 @@ export class AuthService {
     const passwordHash = await hash(data.password, passwordOptions);
     await this.db.pool.query(
       `INSERT INTO accounts(id,phone,display_name,password_hash,role,permissions,is_test_account,consent_version,consented_at,consent_withdrawn_at)
-       VALUES($1,$2,$3,$4,$5,$6,$7,$8,CASE WHEN $8 IS NOT NULL THEN clock_timestamp() ELSE NULL END,NULL)`,
-      [accountId, phone, data.displayName, passwordHash, 'citizen', [], this.config.NODE_ENV !== 'production', data.consentVersion ?? null]
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,NULL)`,
+      [accountId, phone, data.displayName, passwordHash, 'citizen', [], this.config.NODE_ENV !== 'production', data.consentVersion ?? null, data.consentVersion ? new Date() : null]
     );
 
     const verification = await this.verifier.start(accountId, phone);
