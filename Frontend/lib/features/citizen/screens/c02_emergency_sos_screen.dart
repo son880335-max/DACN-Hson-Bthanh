@@ -372,6 +372,7 @@ class _C02EmergencySosScreenState extends State<C02EmergencySosScreen> {
         );
         return;
       }
+      if (mounted) setState(() => _submitting = false);
       await showDialog<void>(
         context: context,
         builder: (ctx) => AlertDialog(
@@ -476,35 +477,32 @@ class _C02EmergencySosScreenState extends State<C02EmergencySosScreen> {
                           ],
                         ),
                         const SizedBox(height: 10),
-                        Row(
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
                           children: [
-                            Expanded(
-                              child: FilledButton.icon(
-                                style: FilledButton.styleFrom(
-                                  backgroundColor: const Color(0xFFDC2626),
-                                  foregroundColor: Colors.white,
-                                  minimumSize: const Size(0, 48),
-                                ),
-                                onPressed: () => _callEmergencyNumber('112'),
-                                icon: const Icon(Icons.call, size: 18),
-                                label: const Text('Gọi 112 (Cứu nạn)'),
+                            FilledButton.icon(
+                              style: FilledButton.styleFrom(
+                                backgroundColor: const Color(0xFFDC2626),
+                                foregroundColor: Colors.white,
+                                minimumSize: const Size(140, 48),
                               ),
+                              onPressed: () => _callEmergencyNumber('112'),
+                              icon: const Icon(Icons.call, size: 18),
+                              label: const Text('Gọi 112 (Cứu nạn)'),
                             ),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: OutlinedButton.icon(
-                                style: OutlinedButton.styleFrom(
-                                  foregroundColor: const Color(0xFFDC2626),
-                                  side: const BorderSide(
-                                    color: Color(0xFFDC2626),
-                                    width: 1.5,
-                                  ),
-                                  minimumSize: const Size(0, 48),
+                            OutlinedButton.icon(
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: const Color(0xFFDC2626),
+                                side: const BorderSide(
+                                  color: Color(0xFFDC2626),
+                                  width: 1.5,
                                 ),
-                                onPressed: () => _callEmergencyNumber('114'),
-                                icon: const Icon(Icons.call, size: 18),
-                                label: const Text('Gọi 114 (Cứu hộ)'),
+                                minimumSize: const Size(140, 48),
                               ),
+                              onPressed: () => _callEmergencyNumber('114'),
+                              icon: const Icon(Icons.call, size: 18),
+                              label: const Text('Gọi 114 (Cứu hộ)'),
                             ),
                           ],
                         ),
@@ -618,8 +616,11 @@ class _C02EmergencySosScreenState extends State<C02EmergencySosScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        Wrap(
+                          alignment: WrapAlignment.spaceBetween,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          spacing: 8,
+                          runSpacing: 8,
                           children: [
                             Text(
                               '2. Số người cần cứu nạn',
