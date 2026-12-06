@@ -1,10 +1,19 @@
 import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { Actor, normalizePhone, requireAdmin, requireRole } from '../auth/auth.service.js';
+import { CatalogsService } from '../common/catalogs.js';
 import { AppConfig } from '../common/config.js';
 import { Database } from '../common/database.js';
 import { ApiError } from '../common/errors.js';
 import { reliefTypes, urgencyLevels } from '../requests/schemas.js';
+
+function safeSecretEqual(provided: string | undefined, expected: string): boolean {
+  if (!provided || !expected) return false;
+  const a = Buffer.from(provided, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
 
 export interface SmsSettings {
   maxPerHour: number;
@@ -173,8 +182,48 @@ export function parseSmsSyntax(
 export class SmsService {
   constructor(
     private readonly db: Database,
-    private readonly config: AppConfig
+    private readonly config: AppConfig,
+    private readonly catalogs?: CatalogsService
   ) {}
+
+  private async getActiveCatalog() {
+    if (this.catalogs) {
+      return this.catalogs.getCatalogs();
+    }
+    return {
+      reliefTypes: [...reliefTypes],
+      urgencyLevels: [...urgencyLevels],
+    };
+  }
+
+  private resolveTypesAgainstCatalog(parsedTypes: string[], rawSmsText: string, catalogTypes: string[]): string[] {
+    const byFolded = new Map<string, string>();
+    for (const item of catalogTypes) {
+      byFolded.set(foldAscii(item), item);
+    }
+    const resolved: string[] = [];
+    for (const t of parsedTypes) {
+      const matched = byFolded.get(foldAscii(t));
+      if (matched && !resolved.includes(matched)) {
+        resolved.push(matched);
+      }
+    }
+    const upperHeader = foldAscii(rawSmsText.split('|')[0] ?? '');
+    for (const [folded, canonical] of byFolded.entries()) {
+      if (folded.length >= 2 && upperHeader.includes(folded) && !resolved.includes(canonical)) {
+        resolved.push(canonical);
+      }
+    }
+    return resolved;
+  }
+
+  private resolveUrgencyAgainstCatalog(parsedUrgency: string, catalogUrgencies: string[]): string {
+    const exact = catalogUrgencies.find(u => foldAscii(u) === foldAscii(parsedUrgency));
+    if (exact) return exact;
+    if (parsedUrgency === 'Khẩn cấp') return catalogUrgencies[0] ?? parsedUrgency;
+    if (parsedUrgency === 'Cao') return catalogUrgencies[Math.min(1, Math.max(0, catalogUrgencies.length - 1))] ?? parsedUrgency;
+    return catalogUrgencies[catalogUrgencies.length - 1] ?? parsedUrgency;
+  }
 
   async getSettings(): Promise<SmsSettings> {
     const res = await this.db.pool.query(
@@ -257,11 +306,11 @@ export class SmsService {
       if (this.config.SMS_WEBHOOK_MODE !== 'webhook') {
         throw new ApiError(503, 'SMS_WEBHOOK_NOT_CONFIGURED', 'Cổng tiếp nhận SMS chưa được cấu hình ở môi trường vận hành.');
       }
-      if (!webhookSecret || webhookSecret !== this.config.SMS_WEBHOOK_SECRET) {
+      if (!safeSecretEqual(webhookSecret, this.config.SMS_WEBHOOK_SECRET)) {
         throw new ApiError(401, 'INVALID_WEBHOOK_SECRET', 'Xác thực webhook SMS không hợp lệ.');
       }
     } else if (this.config.SMS_WEBHOOK_MODE === 'webhook') {
-      if (!webhookSecret || webhookSecret !== this.config.SMS_WEBHOOK_SECRET) {
+      if (!safeSecretEqual(webhookSecret, this.config.SMS_WEBHOOK_SECRET)) {
         throw new ApiError(401, 'INVALID_WEBHOOK_SECRET', 'Xác thực webhook SMS không hợp lệ.');
       }
     }
@@ -358,13 +407,31 @@ export class SmsService {
       }
     }
 
-    // 4. Tạo yêu cầu cứu trợ từ SMS
+    // 4. Đối chiếu danh mục động & tạo yêu cầu cứu trợ từ SMS
+    const activeCatalog = await this.getActiveCatalog();
+    const resolvedTypes = this.resolveTypesAgainstCatalog(parsed.value.types, body.text, activeCatalog.reliefTypes);
+    if (!resolvedTypes.length) {
+      await this.db.pool.query(
+        `INSERT INTO sms_messages(id, direction, phone, body, status, error_code, error_reason, parsed_payload)
+         VALUES($1, 'inbound', $2, $3, 'pending_review', 'INVALID_CATALOG_TYPE', 'Nhu cầu cứu trợ trong SMS không còn trong danh mục đang áp dụng', $4::jsonb)`,
+        [msgId, phone, body.text, JSON.stringify({ ...parsed.value, pin: undefined })]
+      );
+      const reply = await this.logOutbound(
+        phone,
+        'CUUTRO: Nhu cau trong SMS chua khop danh muc hien hanh. Tin nhan da duoc chuyen toi quan tri vien.'
+      );
+      return { id: msgId, status: 'pending_review', errorCode: 'INVALID_CATALOG_TYPE', reply };
+    }
+    const resolvedUrgency = this.resolveUrgencyAgainstCatalog(parsed.value.urgency, activeCatalog.urgencyLevels);
+    const isEmergency = parsed.value.urgency === 'Khẩn cấp' || resolvedUrgency === 'Khẩn cấp';
+    const legalBasis = isEmergency ? 'vital_interest' : 'consent';
+
     const reqId = randomUUID();
     const nowIso = new Date().toISOString();
     const lat = body.latitude ?? 16.0;
     const lon = body.longitude ?? 107.5;
     const requestData = {
-      types: parsed.value.types,
+      types: resolvedTypes,
       people: parsed.value.people,
       elderly: 0,
       children: 0,
@@ -372,7 +439,7 @@ export class SmsService {
       special: 0,
       specialNotes: 'Yêu cầu gửi qua SMS dự phòng',
       description: `Yêu cầu cứu trợ qua SMS: ${parsed.value.address}`,
-      urgency: parsed.value.urgency,
+      urgency: resolvedUrgency,
       address: parsed.value.address,
       landmark: 'Gửi qua SMS dự phòng (vị trí bản đồ ước lượng, cần xác minh lại)',
       latitude: lat,
@@ -381,15 +448,17 @@ export class SmsService {
       locationConfirmedAt: nowIso,
       clientActionAt: nowIso,
       evidenceIds: [],
+      isEmergency,
+      legalBasis,
       smsFallback: true,
     };
 
     try {
       await this.db.transaction(async sql => {
         await sql.query(
-          `INSERT INTO relief_requests(id, owner_id, data, latitude, longitude, client_action_at)
-           VALUES($1, $2, $3::jsonb, $4, $5, $6)`,
-          [reqId, account.id, JSON.stringify(requestData), lat, lon, nowIso]
+          `INSERT INTO relief_requests(id, owner_id, data, latitude, longitude, client_action_at, is_emergency, legal_basis)
+           VALUES($1, $2, $3::jsonb, $4, $5, $6, $7, $8)`,
+          [reqId, account.id, JSON.stringify(requestData), lat, lon, nowIso, isEmergency, legalBasis]
         );
         await sql.query(
           `INSERT INTO request_history(request_id, actor_id, action, revision, details)
@@ -468,8 +537,8 @@ export class SmsService {
       note: z.string().trim().max(1000).default(''),
       address: z.string().trim().min(5).max(1000).optional(),
       people: z.coerce.number().int().min(1).max(500).optional(),
-      urgency: z.enum(urgencyLevels).optional(),
-      types: z.array(z.enum(reliefTypes)).min(1).optional(),
+      urgency: z.string().trim().min(1).max(40).optional(),
+      types: z.array(z.string().trim().min(1).max(60)).min(1).max(20).optional(),
       latitude: z.coerce.number().min(-90).max(90).optional(),
       longitude: z.coerce.number().min(-180).max(180).optional(),
     }).strict().parse(input);
@@ -504,13 +573,25 @@ export class SmsService {
       throw new ApiError(422, 'OWNER_NOT_FOUND', 'Không tìm thấy tài khoản người dân ứng với số điện thoại này để tạo yêu cầu.');
     }
     const parsed = msg.parsed_payload ?? {};
+    const activeCatalog = await this.getActiveCatalog();
     const address = body.address ?? parsed.address;
     const people = body.people ?? parsed.people ?? 1;
-    const types = body.types ?? parsed.types ?? ['Cứu hộ'];
-    const urgency = body.urgency ?? parsed.urgency ?? 'Khẩn cấp';
+    const rawTypes: string[] = body.types ?? parsed.types ?? [activeCatalog.reliefTypes[0] ?? 'Cứu hộ'];
+    const rawUrgency: string = body.urgency ?? parsed.urgency ?? (activeCatalog.urgencyLevels[0] ?? 'Khẩn cấp');
     if (!address) {
       throw new ApiError(422, 'ADDRESS_REQUIRED', 'Cần nhập địa chỉ để tạo yêu cầu từ tin nhắn SMS.');
     }
+    const invalidType = rawTypes.find(t => !activeCatalog.reliefTypes.includes(t));
+    if (invalidType) {
+      throw new ApiError(422, 'INVALID_CATALOG_VALUE', `Loại hỗ trợ "${invalidType}" không nằm trong danh mục đang áp dụng.`);
+    }
+    if (!activeCatalog.urgencyLevels.includes(rawUrgency)) {
+      throw new ApiError(422, 'INVALID_CATALOG_VALUE', `Mức độ khẩn cấp "${rawUrgency}" không nằm trong danh mục đang áp dụng.`);
+    }
+    const types = rawTypes;
+    const urgency = rawUrgency;
+    const isEmergency = urgency === 'Khẩn cấp';
+    const legalBasis = isEmergency ? 'vital_interest' : 'consent';
 
     const reqId = randomUUID();
     const nowIso = new Date().toISOString();
@@ -534,15 +615,17 @@ export class SmsService {
       locationConfirmedAt: nowIso,
       clientActionAt: nowIso,
       evidenceIds: [],
+      isEmergency,
+      legalBasis,
       smsFallback: true,
     };
 
     try {
       await this.db.transaction(async sql => {
         await sql.query(
-          `INSERT INTO relief_requests(id, owner_id, data, latitude, longitude, client_action_at)
-           VALUES($1, $2, $3::jsonb, $4, $5, $6)`,
-          [reqId, owner.id, JSON.stringify(reqData), lat, lon, nowIso]
+          `INSERT INTO relief_requests(id, owner_id, data, latitude, longitude, client_action_at, is_emergency, legal_basis)
+           VALUES($1, $2, $3::jsonb, $4, $5, $6, $7, $8)`,
+          [reqId, owner.id, JSON.stringify(reqData), lat, lon, nowIso, isEmergency, legalBasis]
         );
         await sql.query(
           `INSERT INTO request_history(request_id, actor_id, action, revision, details)

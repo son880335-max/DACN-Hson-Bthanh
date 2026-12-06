@@ -22,6 +22,7 @@ export async function getRescueOfflineBundle(db: Database, actor: Actor) {
   requireRole(actor, 'rescue');
   const tasksResult = await db.pool.query(
     `SELECT r.id, r.owner_id, r.revision, r.stage, r.verification, r.data,
+       r.is_emergency, r.legal_basis,
        r.latitude, r.longitude, r.created_at, r.updated_at,
        owner.display_name AS owner_name, owner.phone,
        coalesce(a.progress, 'accepted') AS status
@@ -31,7 +32,8 @@ export async function getRescueOfflineBundle(db: Database, actor: Actor) {
      WHERE a.rescuer_id = $1
        AND r.primary_request_id IS NULL
        AND r.stage = 'accepted'
-     ORDER BY r.updated_at DESC
+       AND r.verification <> 'invalid'
+     ORDER BY r.is_emergency DESC, r.updated_at DESC
      LIMIT 50`,
     [actor.id],
   );
@@ -63,6 +65,8 @@ export async function getRescueOfflineBundle(db: Database, actor: Actor) {
       people: row.data.people,
       types: row.data.types,
       urgency: row.data.urgency,
+      isEmergency: Boolean(row.is_emergency),
+      legalBasis: row.legal_basis ?? 'consent',
       region: row.data.address,
       data: row.data,
       contact: {

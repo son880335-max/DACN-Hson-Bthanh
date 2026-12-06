@@ -9,7 +9,7 @@ export const requestDataSchema = z.object({
   elderly: z.number().int().min(0), children: z.number().int().min(0),
   disabled: z.number().int().min(0), special: z.number().int().min(0),
   specialNotes: text(2000).default(''),
-  description: text(4000).min(1, 'Hãy mô tả tình trạng cần hỗ trợ.'),
+  description: text(4000).default(''),
   urgency: z.string().trim().min(1).max(40), address: text(1000), landmark: text(2000),
   latitude: z.number().finite().min(-90).max(90),
   longitude: z.number().finite().min(-180).max(180),
@@ -17,7 +17,12 @@ export const requestDataSchema = z.object({
   locationConfirmedAt: z.string().datetime({ offset: true }),
   clientActionAt: z.string().datetime({ offset: true }),
   evidenceIds: z.array(z.string().uuid()).default([]),
+  isEmergency: z.boolean().default(false),
+  legalBasis: z.enum(['consent', 'vital_interest']).default('consent'),
 }).strict().superRefine((value, context) => {
+  if (!value.isEmergency && value.description.length < 1) {
+    context.addIssue({ code: 'custom', path: ['description'], message: 'Hãy mô tả tình trạng cần hỗ trợ.' });
+  }
   if (!value.address && !value.landmark) context.addIssue({ code: 'custom', path: ['address'], message: 'Nhập địa chỉ hoặc hướng dẫn nhận diện.' });
   let priorityTotal = 0;
   for (const group of ['elderly', 'children', 'disabled', 'special'] as const) {

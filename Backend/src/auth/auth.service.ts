@@ -90,7 +90,7 @@ export class AuthService {
     const result = await this.db.pool.query('SELECT * FROM accounts WHERE phone=$1', [phone]);
     const row = result.rows[0];
     const valid = await verify(row?.password_hash ?? await this.dummyHash, data.password).catch(() => false);
-    if (!row || !valid || row.locked_at || (this.config.NODE_ENV === 'production' && row.is_test_account)) {
+    if (!row || !valid || row.locked_at || row.deleted_at || (this.config.NODE_ENV === 'production' && row.is_test_account)) {
       const pairEntry = this.pairFailures.get(pairKey) ?? { count: 0, resetAt: now + 15 * 60_000 };
       pairEntry.count++;
       this.pairFailures.set(pairKey, pairEntry, now);
@@ -118,6 +118,7 @@ export class AuthService {
       phone: z.string().min(1).max(40),
       displayName: z.string().trim().min(2, 'Họ và tên cần ít nhất 2 ký tự.').max(80, 'Họ và tên không được vượt quá 80 ký tự.'),
       password: z.string().min(1).max(1024),
+      consentVersion: z.string().trim().min(1).max(50).optional(),
     }).strict().parse(input);
 
     const phone = normalizePhone(data.phone);
@@ -153,9 +154,9 @@ export class AuthService {
         const accountId = randomUUID();
         const passwordHash = await hash(data.password, passwordOptions);
         await this.db.pool.query(
-          `INSERT INTO accounts(id,phone,display_name,password_hash,role,permissions,is_test_account)
-           VALUES($1,$2,$3,$4,$5,$6,$7)`,
-          [accountId, phone, data.displayName, passwordHash, 'citizen', [], this.config.NODE_ENV !== 'production']
+          `INSERT INTO accounts(id,phone,display_name,password_hash,role,permissions,is_test_account,consent_version,consented_at,consent_withdrawn_at)
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8,CASE WHEN $8 IS NOT NULL THEN clock_timestamp() ELSE NULL END,NULL)`,
+          [accountId, phone, data.displayName, passwordHash, 'citizen', [], this.config.NODE_ENV !== 'production', data.consentVersion ?? null]
         );
       }
       const otpMeta = await this.issueOtp(phone, 'register', canSend);
@@ -171,9 +172,9 @@ export class AuthService {
     const accountId = randomUUID();
     const passwordHash = await hash(data.password, passwordOptions);
     await this.db.pool.query(
-      `INSERT INTO accounts(id,phone,display_name,password_hash,role,permissions,is_test_account)
-       VALUES($1,$2,$3,$4,$5,$6,$7)`,
-      [accountId, phone, data.displayName, passwordHash, 'citizen', [], this.config.NODE_ENV !== 'production']
+      `INSERT INTO accounts(id,phone,display_name,password_hash,role,permissions,is_test_account,consent_version,consented_at,consent_withdrawn_at)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8,CASE WHEN $8 IS NOT NULL THEN clock_timestamp() ELSE NULL END,NULL)`,
+      [accountId, phone, data.displayName, passwordHash, 'citizen', [], this.config.NODE_ENV !== 'production', data.consentVersion ?? null]
     );
 
     const verification = await this.verifier.start(accountId, phone);
@@ -463,7 +464,7 @@ export class AuthService {
     const match = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(authorization ?? '');
     if (!match?.[1]) throw new ApiError(401, 'UNAUTHENTICATED', 'Hãy đăng nhập để tiếp tục.');
     const result = await this.db.pool.query(`SELECT a.* FROM accounts a JOIN sessions s ON s.account_id=a.id
-      WHERE s.token_hash=$1 AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp() AND a.locked_at IS NULL`, [tokenHash(match[1])]);
+      WHERE s.token_hash=$1 AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp() AND a.locked_at IS NULL AND a.deleted_at IS NULL`, [tokenHash(match[1])]);
     const row = result.rows[0];
     if (!row || (this.config.NODE_ENV === 'production' && row.is_test_account)) {
       throw new ApiError(401, 'SESSION_EXPIRED', 'Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại.');
@@ -484,7 +485,7 @@ export class AuthService {
       version: z.string().trim().min(1).max(50),
     }).parse(body);
     const result = await this.db.pool.query(
-      `UPDATE accounts SET consent_version=$1, consented_at=clock_timestamp() WHERE id=$2 RETURNING consent_version, consented_at`,
+      `UPDATE accounts SET consent_version=$1, consented_at=clock_timestamp(), consent_withdrawn_at=NULL WHERE id=$2 RETURNING consent_version, consented_at`,
       [parsed.version, actor.id]
     );
     return {
@@ -492,6 +493,262 @@ export class AuthService {
       consentVersion: result.rows[0]?.consent_version ?? parsed.version,
       consentedAt: result.rows[0]?.consented_at ?? new Date(),
     };
+  }
+  async withdrawConsent(actor: Actor) {
+    const withdrawnAt = await this.db.transaction(async sql => {
+      const updated = await sql.query(
+        `UPDATE accounts
+         SET consent_version = NULL, consent_withdrawn_at = clock_timestamp()
+         WHERE id = $1
+         RETURNING consent_withdrawn_at`,
+        [actor.id],
+      );
+      await sql.query(
+        `INSERT INTO admin_audit(actor_id, target_account_id, action, reason)
+         VALUES ($1, $1, 'account.consent_withdrawn', 'Người dùng rút lại sự đồng ý xử lý dữ liệu cá nhân')`,
+        [actor.id],
+      );
+      return updated.rows[0]?.consent_withdrawn_at ?? new Date();
+    });
+    return {
+      withdrawn: true,
+      withdrawnAt: new Date(withdrawnAt).toISOString(),
+    };
+  }
+  async exportMyData(actor: Actor) {
+    const [accRes, reqRes, teamRes, docsRes, auditRes] = await Promise.all([
+      this.db.pool.query(
+        `SELECT id, phone, display_name, role, permissions, phone_verified_at, team_approved,
+                consent_version, consented_at, consent_withdrawn_at, notification_preferences, created_at
+         FROM accounts WHERE id = $1`,
+        [actor.id],
+      ),
+      this.db.pool.query(
+        `SELECT id, stage, verification, revision, is_emergency, legal_basis, data,
+                latitude, longitude, client_action_at, received_at, created_at, updated_at, cancelled_at
+         FROM relief_requests WHERE owner_id = $1 ORDER BY created_at DESC LIMIT 200`,
+        [actor.id],
+      ),
+      this.db.pool.query('SELECT * FROM rescue_teams WHERE account_id = $1', [actor.id]),
+      this.db.pool.query(
+        'SELECT id, title, original_name, mime_type, byte_length, created_at FROM team_documents WHERE team_id = $1 ORDER BY created_at ASC',
+        [actor.id],
+      ),
+      this.db.pool.query(
+        `SELECT aa.id, aa.request_id, aa.kind, aa.at, a.display_name AS actor_name, a.role AS actor_role
+         FROM access_audit aa
+         JOIN relief_requests r ON r.id = aa.request_id
+         JOIN accounts a ON a.id = aa.actor_id
+         WHERE r.owner_id = $1
+         ORDER BY aa.at DESC LIMIT 100`,
+        [actor.id],
+      ),
+    ]);
+    const acc = accRes.rows[0];
+    const teamRow = teamRes.rows[0];
+    return {
+      exportedAt: new Date().toISOString(),
+      account: acc ? {
+        id: acc.id,
+        phone: acc.phone,
+        displayName: acc.display_name,
+        role: acc.role,
+        permissions: acc.permissions ?? [],
+        verified: !!acc.phone_verified_at,
+        phoneVerifiedAt: acc.phone_verified_at ? new Date(acc.phone_verified_at).toISOString() : null,
+        teamApproved: !!acc.team_approved,
+        consentVersion: acc.consent_version ?? null,
+        consentedAt: acc.consented_at ? new Date(acc.consented_at).toISOString() : null,
+        consentWithdrawnAt: acc.consent_withdrawn_at ? new Date(acc.consent_withdrawn_at).toISOString() : null,
+        notificationPreferences: acc.notification_preferences ?? DEFAULT_NOTIFICATION_PREFERENCES,
+        createdAt: new Date(acc.created_at).toISOString(),
+      } : null,
+      requests: reqRes.rows.map(r => ({
+        id: r.id,
+        stage: r.stage,
+        verification: r.verification,
+        revision: r.revision,
+        isEmergency: Boolean(r.is_emergency),
+        legalBasis: r.legal_basis ?? 'consent',
+        data: r.data,
+        latitude: Number(r.latitude),
+        longitude: Number(r.longitude),
+        clientActionAt: new Date(r.client_action_at).toISOString(),
+        receivedAt: new Date(r.received_at).toISOString(),
+        createdAt: new Date(r.created_at).toISOString(),
+        updatedAt: new Date(r.updated_at).toISOString(),
+        cancelledAt: r.cancelled_at ? new Date(r.cancelled_at).toISOString() : null,
+      })),
+      team: teamRow ? {
+        accountId: teamRow.account_id,
+        teamName: teamRow.team_name,
+        leaderName: teamRow.leader_name,
+        leaderIdNumber: teamRow.leader_id_number,
+        contactPhone: teamRow.contact_phone,
+        province: teamRow.province,
+        communes: teamRow.communes ?? [],
+        memberCount: teamRow.member_count,
+        vehicles: teamRow.vehicles,
+        supplies: teamRow.supplies,
+        capabilities: teamRow.capabilities,
+        status: teamRow.status,
+        reviewReason: teamRow.review_reason ?? '',
+        reviewedAt: teamRow.reviewed_at ? new Date(teamRow.reviewed_at).toISOString() : null,
+        createdAt: new Date(teamRow.created_at).toISOString(),
+        updatedAt: new Date(teamRow.updated_at).toISOString(),
+        documents: docsRes.rows.map(d => ({
+          id: d.id,
+          title: d.title,
+          originalName: d.original_name,
+          mimeType: d.mime_type,
+          byteLength: Number(d.byte_length),
+          createdAt: new Date(d.created_at).toISOString(),
+        })),
+      } : null,
+      recentAccessAudits: auditRes.rows.map(a => ({
+        id: a.id,
+        requestId: a.request_id,
+        kind: a.kind,
+        actorName: a.actor_name,
+        actorRole: a.actor_role,
+        at: new Date(a.at).toISOString(),
+      })),
+    };
+  }
+  async deleteAccount(actor: Actor, input: unknown) {
+    const body = z.object({
+      password: z.string().min(1).max(1024),
+      confirmed: z.literal(true),
+    }).strict().parse(input);
+
+    const pwRes = await this.db.pool.query(
+      'SELECT password_hash FROM accounts WHERE id = $1 AND deleted_at IS NULL',
+      [actor.id],
+    );
+    const pwRow = pwRes.rows[0];
+    const valid = await verify(pwRow?.password_hash ?? await this.dummyHash, body.password).catch(() => false);
+    if (!pwRow || !valid) {
+      throw new ApiError(401, 'INVALID_CREDENTIALS', 'Mật khẩu xác nhận không đúng.');
+    }
+
+    await this.db.transaction(async sql => {
+      const acc = (await sql.query(
+        'SELECT id, role, permissions, locked_at, deleted_at FROM accounts WHERE id = $1 FOR UPDATE',
+        [actor.id],
+      )).rows[0];
+      if (!acc || acc.deleted_at) {
+        throw new ApiError(404, 'ACCOUNT_NOT_FOUND', 'Không tìm thấy tài khoản.');
+      }
+
+      if (acc.role === 'citizen') {
+        const openReq = await sql.query(
+          `SELECT 1 FROM relief_requests r
+           LEFT JOIN relief_requests p ON p.id = r.primary_request_id
+           WHERE r.owner_id = $1
+             AND COALESCE(p.stage, r.stage) IN ('waiting', 'accepted')
+           LIMIT 1`,
+          [actor.id],
+        );
+        if (openReq.rowCount) {
+          throw new ApiError(
+            409,
+            'ACTIVE_WORK_EXISTS',
+            'Bạn vẫn còn yêu cầu cứu trợ đang chờ hoặc đang được hỗ trợ. Vui lòng hủy hoặc chờ hoàn thành trước khi xóa tài khoản.',
+          );
+        }
+      } else if (acc.role === 'rescue') {
+        const activeAssign = await sql.query(
+          'SELECT 1 FROM assignments WHERE rescuer_id = $1 AND ended_at IS NULL LIMIT 1',
+          [actor.id],
+        );
+        if (activeAssign.rowCount) {
+          throw new ApiError(
+            409,
+            'ACTIVE_WORK_EXISTS',
+            'Đội cứu hộ vẫn còn nhiệm vụ đang phụ trách. Vui lòng hoàn thành hoặc trả nhiệm vụ trước khi xóa tài khoản.',
+          );
+        }
+      } else if (acc.role === 'admin' && Array.isArray(acc.permissions) && acc.permissions.includes('accounts:manage')) {
+        const activeAdmins = (await sql.query(
+          `SELECT COUNT(*)::int AS total FROM accounts
+           WHERE role = 'admin' AND locked_at IS NULL AND deleted_at IS NULL AND 'accounts:manage' = ANY(permissions)`,
+        )).rows[0]?.total ?? 0;
+        if (Number(activeAdmins) <= 1) {
+          throw new ApiError(
+            409,
+            'ACTIVE_WORK_EXISTS',
+            'Không thể xóa tài khoản quản trị cuối cùng đang có quyền quản lý tài khoản.',
+          );
+        }
+      }
+
+      await sql.query(
+        `UPDATE accounts
+         SET display_name = 'Tài khoản đã xóa',
+             phone = 'deleted:' || id::text,
+             password_hash = '!deleted',
+             locked_at = clock_timestamp(),
+             deleted_at = clock_timestamp(),
+             consent_version = NULL,
+             consent_withdrawn_at = COALESCE(consent_withdrawn_at, clock_timestamp()),
+             sms_pin_salt = NULL,
+             sms_pin_hash = NULL
+         WHERE id = $1`,
+        [actor.id],
+      );
+
+      await sql.query(
+        'UPDATE sessions SET revoked_at = clock_timestamp() WHERE account_id = $1 AND revoked_at IS NULL',
+        [actor.id],
+      );
+
+      await sql.query(
+        `UPDATE relief_requests
+         SET primary_request_id = NULL
+         WHERE owner_id = $1 AND primary_request_id IS NOT NULL AND stage <> 'cancelled'`,
+        [actor.id],
+      );
+
+      await sql.query(
+        `UPDATE relief_requests
+         SET data = jsonb_set(
+               jsonb_set(
+                 jsonb_set(
+                   data,
+                   '{address}', '"[Đã ẩn do tài khoản bị xóa]"'::jsonb, true
+                 ),
+                 '{landmark}', '""'::jsonb, true
+               ),
+               '{description}', '"[Đã ẩn do tài khoản bị xóa]"'::jsonb, true
+             ) - 'specialNotes' - 'specialNeedsNote',
+             latitude = ROUND(latitude::numeric, 2)::double precision,
+             longitude = ROUND(longitude::numeric, 2)::double precision,
+             pii_redacted_at = COALESCE(pii_redacted_at, clock_timestamp())
+         WHERE owner_id = $1`,
+        [actor.id],
+      );
+
+      if (acc.role === 'rescue') {
+        await sql.query(
+          `UPDATE rescue_teams
+           SET leader_name = 'Tài khoản đã xóa',
+               leader_id_number = '',
+               contact_phone = 'deleted:' || account_id::text,
+               status = 'suspended',
+               updated_at = clock_timestamp()
+           WHERE account_id = $1`,
+          [actor.id],
+        );
+      }
+
+      await sql.query(
+        `INSERT INTO admin_audit(actor_id, target_account_id, action, reason)
+         VALUES ($1, $1, 'account.deleted', 'Người dùng yêu cầu xóa tài khoản và ẩn danh dữ liệu')`,
+        [actor.id],
+      );
+    });
+
+    return { deleted: true };
   }
   async getNotificationPreferences(actor: Actor) {
     const res = await this.db.pool.query(

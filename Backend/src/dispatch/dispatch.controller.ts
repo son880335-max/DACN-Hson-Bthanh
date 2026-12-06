@@ -48,6 +48,7 @@ const query = z.object({
 
 const projection = `
  SELECT r.id,r.owner_id,r.revision,r.stage,r.verification,r.primary_request_id,r.data,
+   r.is_emergency,r.legal_basis,
    r.updated_at,r.created_at,r.latitude,r.longitude,owner.display_name owner_name,owner.phone,
    a.rescuer_id,coalesce(t.display_name, ot.display_name) team_name,
    ro.completed_at outcome_completed_at, ro.people_reached outcome_people_reached,
@@ -97,7 +98,20 @@ export function dispatchController(db: Database, auth: AuthService, operations: 
 
       const result=await db.pool.query(`
         WITH visible AS (${projection}, LATERAL (SELECT ${distance} AS km) d
-         WHERE ($3::uuid IS NULL OR (r.created_at,r.id)<(SELECT created_at,id FROM relief_requests WHERE id=$3))
+         WHERE ($3::uuid IS NULL OR EXISTS (
+           SELECT 1 FROM relief_requests c WHERE c.id=$3 AND (
+             (CASE WHEN r.is_emergency THEN 0 ELSE 1 END) > (CASE WHEN c.is_emergency THEN 0 ELSE 1 END)
+             OR (
+               (CASE WHEN r.is_emergency THEN 0 ELSE 1 END) = (CASE WHEN c.is_emergency THEN 0 ELSE 1 END)
+               AND (CASE r.data->>'urgency' WHEN 'Khẩn cấp' THEN 0 WHEN 'Cao' THEN 1 ELSE 2 END) > (CASE c.data->>'urgency' WHEN 'Khẩn cấp' THEN 0 WHEN 'Cao' THEN 1 ELSE 2 END)
+             )
+             OR (
+               (CASE WHEN r.is_emergency THEN 0 ELSE 1 END) = (CASE WHEN c.is_emergency THEN 0 ELSE 1 END)
+               AND (CASE r.data->>'urgency' WHEN 'Khẩn cấp' THEN 0 WHEN 'Cao' THEN 1 ELSE 2 END) = (CASE c.data->>'urgency' WHEN 'Khẩn cấp' THEN 0 WHEN 'Cao' THEN 1 ELSE 2 END)
+               AND (r.created_at,r.id) < (c.created_at,c.id)
+             )
+           )
+         ))
          AND CASE $1::text
           WHEN 'mine' THEN r.owner_id=$2
           WHEN 'waiting' THEN r.stage='waiting' AND r.verification='valid' AND r.primary_request_id IS NULL AND a.rescuer_id IS NULL
@@ -113,7 +127,11 @@ export function dispatchController(db: Database, auth: AuthService, operations: 
           THEN NULL ELSE ${distSelect} END km
         FROM visible WHERE ($9::text IS NULL OR status=$9)
           AND ($10::text IS NULL OR strpos(lower(id::text),lower($10))>0 OR strpos(lower(coalesce(data->>'address','')),lower($10))>0)
-        ORDER BY created_at DESC,id DESC LIMIT 31`,
+        ORDER BY visible.is_emergency DESC,
+          CASE visible.data->>'urgency' WHEN 'Khẩn cấp' THEN 0 WHEN 'Cao' THEN 1 ELSE 2 END ASC,
+          visible.created_at DESC,
+          visible.id DESC
+        LIMIT 31`,
         [f.mode,actor.id,f.before??null,f.type??null,f.urgency??null,f.lat??null,f.lon??null,f.km??null,f.status??null,f.search||null]);
       const rows=result.rows.slice(0,30);
       return {items:rows.map(r=>card(r,f.mode==='waiting',f.mode==='history')),nextCursor:result.rows.length>30?rows.at(-1).id:null};
@@ -330,7 +348,8 @@ export function dispatchController(db: Database, auth: AuthService, operations: 
 
 function card(row:any,redacted:boolean,redactLocationText = false) {
   const summary={id:row.id,revision:row.revision,status:row.status,verification:row.verification,
-    people:row.data.people,types:row.data.types,urgency:row.data.urgency};
+    people:row.data.people,types:row.data.types,urgency:row.data.urgency,
+    isEmergency:Boolean(row.is_emergency),legalBasis:row.legal_basis ?? 'consent'};
   if(redacted) return {...summary,distanceKm:row.km==null?null:Math.ceil(row.km)};
   return {...summary,
     region: redactLocationText ? '[Đã ẩn địa chỉ chi tiết]' : row.data.address,

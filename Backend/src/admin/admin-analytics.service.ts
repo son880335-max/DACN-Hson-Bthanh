@@ -71,7 +71,7 @@ export class AdminAnalyticsService {
          FROM rescue_teams`,
       ),
       this.db.pool.query(
-        `SELECT r.id, r.stage, r.verification, r.data, r.created_at,
+        `SELECT r.id, r.stage, r.verification, r.data, r.is_emergency, r.legal_basis, r.created_at,
            COALESCE(a.progress, r.stage) AS status,
            t.display_name AS team_name
          FROM relief_requests r
@@ -81,6 +81,7 @@ export class AdminAnalyticsService {
            AND r.stage IN ('waiting', 'accepted')
            AND r.verification <> 'invalid'
          ORDER BY
+           r.is_emergency DESC,
            CASE r.data->>'urgency' WHEN 'Khẩn cấp' THEN 0 WHEN 'Cao' THEN 1 ELSE 2 END,
            r.created_at ASC
          LIMIT 8`,
@@ -122,6 +123,8 @@ export class AdminAnalyticsService {
         status: r.status,
         verification: r.verification,
         urgency: r.data?.urgency ?? 'Trung bình',
+        isEmergency: Boolean(r.is_emergency),
+        legalBasis: r.legal_basis ?? 'consent',
         people: Number(r.data?.people ?? 1),
         types: Array.isArray(r.data?.types) ? r.data.types : [],
         region: r.data?.address ?? '',
@@ -230,7 +233,10 @@ export class AdminAnalyticsService {
     };
   }
 
-  async exportReport(actor: Actor, input: { format?: string; status?: string; days?: string }) {
+  async exportReport(
+    actor: Actor,
+    input: { format?: string; status?: string; days?: string; urgency?: string; emergencyOnly?: string },
+  ) {
     requireAdmin(actor, 'requests:read');
     requireAdmin(actor, 'reports:export');
 
@@ -239,9 +245,11 @@ export class AdminAnalyticsService {
     const statusFilter = input.status
       ? z.enum(['waiting', 'accepted', 'completed', 'cancelled']).parse(input.status)
       : null;
+    const urgencyFilter = input.urgency?.trim() || null;
+    const emergencyOnlyFilter = input.emergencyOnly === '1' || input.emergencyOnly === 'true';
 
     const rowsRes = await this.db.pool.query(
-      `SELECT r.id, r.stage, r.verification, r.created_at, r.updated_at,
+      `SELECT r.id, r.stage, r.verification, r.is_emergency, r.legal_basis, r.created_at, r.updated_at,
          r.data->>'urgency' AS urgency,
          COALESCE((r.data->>'people')::int, 1) AS requested_people,
          r.data->'types' AS types,
@@ -260,9 +268,11 @@ export class AdminAnalyticsService {
        LEFT JOIN request_feedback f ON f.request_id = r.id
        WHERE ($1::text IS NULL OR r.stage = $1)
          AND ($2::int IS NULL OR r.created_at >= clock_timestamp() - make_interval(days => $2))
-       ORDER BY r.created_at DESC
+         AND ($3::text IS NULL OR r.data->>'urgency' = $3)
+         AND ($4::boolean = false OR r.is_emergency = true)
+       ORDER BY r.is_emergency DESC, r.created_at DESC
        LIMIT 2000`,
-      [statusFilter, days],
+      [statusFilter, days, urgencyFilter, emergencyOnlyFilter],
     );
 
     await this.db.pool.query(
@@ -276,6 +286,8 @@ export class AdminAnalyticsService {
       stage: r.stage,
       verification: r.verification,
       urgency: r.urgency ?? '',
+      isEmergency: Boolean(r.is_emergency),
+      legalBasis: r.legal_basis ?? 'consent',
       requestedPeople: Number(r.requested_people ?? 0),
       types: Array.isArray(r.types) ? r.types : [],
       address: r.address ?? '',
@@ -305,6 +317,8 @@ export class AdminAnalyticsService {
       'Trạng thái',
       'Xác minh',
       'Mức khẩn cấp',
+      'Khẩn cấp SOS',
+      'Căn cứ pháp lý',
       'Số người cần hỗ trợ',
       'Loại cứu trợ',
       'Khu vực',
@@ -328,6 +342,8 @@ export class AdminAnalyticsService {
         item.stage,
         item.verification,
         item.urgency,
+        item.isEmergency ? 'Có' : 'Không',
+        item.legalBasis,
         item.requestedPeople,
         item.types.join('; '),
         item.address,

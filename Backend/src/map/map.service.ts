@@ -6,6 +6,8 @@ import { Database } from '../common/database.js';
 import { ApiError } from '../common/errors.js';
 import { vietnamProvinces } from '../common/vietnam-regions.js';
 
+const emptyToUndefined = (v: unknown) => (typeof v === 'string' && v.trim() === '' ? undefined : v);
+
 const hazardSchema = z.object({
   kind: z.enum(['flood_zone', 'road_blocked']),
   severity: z.enum(['light', 'severe', 'danger']),
@@ -60,12 +62,35 @@ export class MapService {
     };
   }
 
+  async publicOverview(input: unknown) {
+    const f = z.object({
+      severity: z.preprocess(emptyToUndefined, z.enum(['light', 'severe', 'danger']).optional()),
+      province: z.preprocess(emptyToUndefined, z.string().trim().max(80).optional()),
+    }).parse(input ?? {});
+
+    const hazards = await this.db.pool.query(
+      `SELECT * FROM flood_hazards
+       WHERE active = true
+         AND ($1::text IS NULL OR severity = $1)
+         AND ($2::text IS NULL OR province = '' OR province = $2)
+       ORDER BY updated_at DESC LIMIT 200`,
+      [f.severity ?? null, f.province || null]
+    );
+
+    return {
+      heatPoints: [],
+      myRequest: null,
+      hazards: hazards.rows.map(r => this.formatHazard(r)),
+      generatedAt: new Date().toISOString(),
+    };
+  }
+
   async overview(actor: Actor, input: unknown) {
     const f = z.object({
-      severity: z.enum(['light', 'severe', 'danger']).optional(),
-      type: z.string().trim().min(1).max(60).optional(),
-      urgency: z.string().trim().min(1).max(40).optional(),
-      province: z.string().trim().max(80).optional(),
+      severity: z.preprocess(emptyToUndefined, z.enum(['light', 'severe', 'danger']).optional()),
+      type: z.preprocess(emptyToUndefined, z.string().trim().min(1).max(60).optional()),
+      urgency: z.preprocess(emptyToUndefined, z.string().trim().min(1).max(40).optional()),
+      province: z.preprocess(emptyToUndefined, z.string().trim().max(80).optional()),
     }).parse(input ?? {});
 
     let heatPoints: Array<{
@@ -197,15 +222,35 @@ export class MapService {
     }
     const data = hazardSchema.parse(input);
     const id = randomUUID();
-    const res = await this.db.pool.query(
-      `INSERT INTO flood_hazards(id,kind,severity,title,description,province,latitude,longitude,radius_metres,reported_by,updated_by)
-       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10) RETURNING *`,
-      [
-        id, data.kind, data.severity, data.title, data.description, data.province,
-        data.latitude, data.longitude, data.radiusMetres, actor.id,
-      ]
-    );
-    return this.formatHazard(res.rows[0]);
+    const row = await this.db.transaction(async sql => {
+      const res = await sql.query(
+        `INSERT INTO flood_hazards(id,kind,severity,title,description,province,latitude,longitude,radius_metres,reported_by,updated_by)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10) RETURNING *`,
+        [
+          id, data.kind, data.severity, data.title, data.description, data.province,
+          data.latitude, data.longitude, data.radiusMetres, actor.id,
+        ]
+      );
+      if (data.severity === 'danger') {
+        const areaSuffix = data.province ? ` tại ${data.province}` : '';
+        const detailSuffix = data.description ? `: ${data.description}` : '';
+        const alertMessage = `Cảnh báo nguy hiểm${areaSuffix} - ${data.title}${detailSuffix}`.slice(0, 500);
+        await sql.query(
+          `INSERT INTO notices(account_id, request_id, kind, message)
+           SELECT id, NULL, 'flood_alert', $1
+           FROM accounts
+           WHERE role = 'citizen'
+             AND locked_at IS NULL
+             AND deleted_at IS NULL
+             AND phone_verified_at IS NOT NULL
+           ORDER BY created_at DESC
+           LIMIT 5000`,
+          [alertMessage]
+        );
+      }
+      return res.rows[0];
+    });
+    return this.formatHazard(row);
   }
 
   async updateHazard(actor: Actor, id: string, input: unknown) {

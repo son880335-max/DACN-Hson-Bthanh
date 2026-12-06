@@ -37,13 +37,17 @@ export class RequestsService {
     }
   }
   private async lockAccount(sql: Sql, actor: Actor) {
-    const result = await sql.query('SELECT role,permissions,team_approved,phone_verified_at FROM accounts WHERE id=$1 AND locked_at IS NULL FOR SHARE', [actor.id]);
+    const result = await sql.query(
+      'SELECT role,permissions,team_approved,phone_verified_at,consent_version,consent_withdrawn_at FROM accounts WHERE id=$1 AND locked_at IS NULL AND deleted_at IS NULL FOR SHARE',
+      [actor.id],
+    );
     const row = result.rows[0];
     if (!row || !row.phone_verified_at || row.role !== actor.role ||
       (actor.role === 'rescue' && !row.team_approved) ||
       actor.permissions.some(p => !row.permissions.includes(p))) {
       throw new ApiError(403, 'PERMISSIONS_CHANGED', 'Quyền tài khoản đã thay đổi. Hãy đăng nhập lại.');
     }
+    return row;
   }
   private async row(sql: Sql, id: string, lock = false) {
     z.string().uuid().parse(id);
@@ -70,6 +74,7 @@ export class RequestsService {
   }
   private receipt(row: any) {
     return { requestId: row.id, revision: row.revision, stage: row.stage, verification: row.verification,
+      isEmergency: Boolean(row.is_emergency), legalBasis: row.legal_basis ?? 'consent',
       serverSavedAt: new Date(row.updated_at).toISOString(), receivedAt: new Date(row.received_at).toISOString() };
   }
   private async linkEvidence(sql: Sql, actor: Actor, id: string, data: RequestData) {
@@ -87,15 +92,45 @@ export class RequestsService {
   async create(actor: Actor, input: unknown) {
     requireRole(actor, 'citizen');
     const body = submitSchema.parse(input);
-    await this.validateAgainstCatalog(body.data);
+    const normalizedData: RequestData = { ...body.data };
+    if (normalizedData.isEmergency) {
+      if (!normalizedData.description) {
+        normalizedData.description = 'Báo cáo khẩn cấp SOS cần cứu hộ ngay.';
+      }
+      const cat = this.catalogs ? await this.catalogs.getCatalogs() : null;
+      if (!cat || cat.urgencyLevels.includes('Khẩn cấp')) {
+        normalizedData.urgency = 'Khẩn cấp';
+      }
+    } else if (normalizedData.legalBasis !== 'consent') {
+      throw new ApiError(422, 'CONSENT_REQUIRED', 'Vui lòng đồng ý chính sách bảo vệ dữ liệu cá nhân trước khi gửi yêu cầu.');
+    }
+    await this.validateAgainstCatalog(normalizedData);
     try {
-      return await this.operations.run(actor, body.operationId, 'request.create', body.data, async sql => {
-        await this.lockAccount(sql, actor);
+      return await this.operations.run(actor, body.operationId, 'request.create', normalizedData, async sql => {
+        const accountRow = await this.lockAccount(sql, actor);
+        const hasActiveConsent = Boolean(accountRow.consent_version && !accountRow.consent_withdrawn_at);
+        if (!normalizedData.isEmergency && !hasActiveConsent) {
+          throw new ApiError(422, 'CONSENT_REQUIRED', 'Vui lòng đồng ý chính sách bảo vệ dữ liệu cá nhân trước khi gửi yêu cầu.');
+        }
+        const effectiveLegalBasis = normalizedData.isEmergency && !hasActiveConsent ? 'vital_interest' : normalizedData.legalBasis;
+        const storedData: RequestData = { ...normalizedData, legalBasis: effectiveLegalBasis };
         const id = randomUUID();
-        const result = await sql.query(`INSERT INTO relief_requests(id,owner_id,data,latitude,longitude,client_action_at)
-          VALUES($1,$2,$3::jsonb,$4,$5,$6) RETURNING *`, [id, actor.id, JSON.stringify(body.data), body.data.latitude, body.data.longitude, body.data.clientActionAt]);
+        const result = await sql.query(
+          `INSERT INTO relief_requests(id,owner_id,data,latitude,longitude,client_action_at,is_emergency,legal_basis)
+           VALUES($1,$2,$3::jsonb,$4,$5,$6,$7,$8) RETURNING *`,
+          [
+            id,
+            actor.id,
+            JSON.stringify(storedData),
+            storedData.latitude,
+            storedData.longitude,
+            storedData.clientActionAt,
+            storedData.isEmergency,
+            effectiveLegalBasis,
+          ],
+        );
         const row = result.rows[0];
-        await this.linkEvidence(sql, actor, id, body.data);
+        await this.linkEvidence(sql, actor, id, storedData);
         await this.event(sql, row, actor, 'submitted');
         return this.receipt(row);
       });
@@ -143,6 +178,7 @@ export class RequestsService {
     requireRole(actor,'citizen');
     const body=z.object({operationId:z.string().uuid(),evidenceIds:z.array(z.string().uuid()).min(1)}).strict().parse(input);
     return this.operations.run(actor,body.operationId,`request.evidence:${id}`,{evidenceIds:body.evidenceIds,revision},async sql=>{
+      await this.lockAccount(sql, actor);
       const prior=await this.row(sql,id,true);this.owner(actor,prior);this.version(prior,revision);await this.requireWaiting(sql,prior);
       const data={...prior.data,evidenceIds:[...new Set([...prior.data.evidenceIds,...body.evidenceIds])]} as RequestData;
       await this.linkEvidence(sql,actor,id,data);
@@ -216,6 +252,7 @@ export class RequestsService {
   private summary(row: any) {
     return { id: row.id, stage: row.stage, verification: row.verification, revision: row.revision,
       types: row.data.types, people: row.data.people, urgency: row.data.urgency,
+      isEmergency: Boolean(row.is_emergency), legalBasis: row.legal_basis ?? 'consent',
       createdAt: new Date(row.created_at).toISOString(), updatedAt: new Date(row.updated_at).toISOString() };
   }
   async get(actor: Actor, id: string) {

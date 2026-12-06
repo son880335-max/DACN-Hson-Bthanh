@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { hash } from '@node-rs/argon2';
+import { PoolClient } from 'pg';
 import { z } from 'zod';
 import { Actor, ADMIN_PERMISSIONS, AuthService, normalizePhone, passwordOptions, requireAdmin, requireRole } from '../auth/auth.service.js';
 import { validatePassword } from '../auth/common-passwords.js';
@@ -11,6 +12,13 @@ import { vietnamProvinces } from '../common/vietnam-regions.js';
 import { MAX_TEAM_DOCUMENT_BYTES, ObjectStorage } from '../evidence/storage.js';
 
 export const MAX_TEAM_DOCUMENTS = 20;
+
+function maskIdNumber(value: string): string {
+  const trimmed = (value ?? '').trim();
+  if (!trimmed) return '';
+  if (trimmed.length <= 4) return '*'.repeat(trimmed.length);
+  return '*'.repeat(trimmed.length - 4) + trimmed.slice(-4);
+}
 
 const teamProfileSchema = z.object({
   teamName: z.string().trim().min(2, 'Tên đội cần ít nhất 2 ký tự.').max(120, 'Tên đội tối đa 120 ký tự.'),
@@ -45,12 +53,12 @@ export class TeamsService {
     private readonly config: AppConfig,
   ) {}
 
-  private formatTeam(row: any, docs: any[] = []) {
+  private formatTeam(row: any, docs: any[] = [], maskLeaderId = false) {
     return {
       accountId: row.account_id,
       teamName: row.team_name,
       leaderName: row.leader_name,
-      leaderIdNumber: row.leader_id_number,
+      leaderIdNumber: maskLeaderId ? maskIdNumber(row.leader_id_number) : row.leader_id_number,
       contactPhone: row.contact_phone,
       province: row.province,
       communes: row.communes ?? [],
@@ -151,6 +159,44 @@ export class TeamsService {
     return this.formatTeam(team, docs);
   }
 
+  private async releaseActiveAssignments(sql: PoolClient, actor: Actor, teamId: string) {
+    const active = await sql.query(
+      `SELECT id, request_id
+       FROM assignments
+       WHERE rescuer_id = $1 AND ended_at IS NULL
+       ORDER BY request_id
+       FOR UPDATE`,
+      [teamId],
+    );
+    for (const assign of active.rows) {
+      await sql.query('UPDATE assignments SET ended_at = clock_timestamp() WHERE id = $1', [assign.id]);
+      const updatedReq = await sql.query(
+        `UPDATE relief_requests
+         SET stage = 'waiting', revision = revision + 1, updated_at = clock_timestamp()
+         WHERE id = $1 AND stage = 'accepted'
+         RETURNING revision`,
+        [assign.request_id],
+      );
+      if (updatedReq.rowCount) {
+        const revision = updatedReq.rows[0].revision;
+        await sql.query(
+          `INSERT INTO request_history(request_id, actor_id, action, revision, details)
+           VALUES ($1, $2, 'dispatch.returned', $3, $4::jsonb)`,
+          [
+            assign.request_id,
+            actor.id,
+            revision,
+            JSON.stringify({
+              teamId,
+              reason: 'Đội cứu hộ bị tạm đình chỉ hoặc khóa tài khoản',
+              autoReleased: true,
+            }),
+          ],
+        );
+      }
+    }
+  }
+
   async updateMyTeam(actor: Actor, input: unknown) {
     requireRole(actor, 'rescue');
     const data = updateTeamSchema.parse(input);
@@ -174,8 +220,14 @@ export class TeamsService {
       if (current.status === 'suspended') {
         throw new ApiError(403, 'TEAM_SUSPENDED', 'Đội đang bị tạm đình chỉ. Không thể tự chỉnh sửa hồ sơ.');
       }
-      const nextStatus = current.status === 'rejected' ? 'pending' : current.status;
-      const nextReason = current.status === 'rejected' ? '' : current.review_reason;
+      const identityChanged =
+        current.status === 'approved' &&
+        (data.teamName !== current.team_name ||
+          data.leaderName !== current.leader_name ||
+          data.leaderIdNumber !== current.leader_id_number ||
+          contactPhone !== current.contact_phone);
+      const nextStatus = identityChanged ? 'pending' : current.status === 'rejected' ? 'pending' : current.status;
+      const nextReason = identityChanged || current.status === 'rejected' ? '' : current.review_reason;
       const res = await sql.query(
         `UPDATE rescue_teams SET team_name=$2, leader_name=$3, leader_id_number=$4, contact_phone=$5,
          province=$6, communes=$7, member_count=$8, vehicles=$9, supplies=$10, capabilities=$11,
@@ -187,8 +239,16 @@ export class TeamsService {
           nextStatus, nextReason,
         ]
       );
-      await sql.query('UPDATE accounts SET display_name=$1 WHERE id=$2', [data.teamName, actor.id]);
-      await sql.query(`INSERT INTO admin_audit(actor_id,target_account_id,action,reason) VALUES($1,$1,'team.updated','')`, [actor.id]);
+      if (identityChanged) {
+        await sql.query('UPDATE accounts SET display_name=$1, team_approved=false WHERE id=$2', [data.teamName, actor.id]);
+        await sql.query(
+          `INSERT INTO admin_audit(actor_id,target_account_id,action,reason) VALUES($1,$1,'team.identity_changed_recheck',$2)`,
+          [actor.id, 'Đội đã duyệt thay đổi thông tin định danh trọng yếu, cần duyệt lại']
+        );
+      } else {
+        await sql.query('UPDATE accounts SET display_name=$1 WHERE id=$2', [data.teamName, actor.id]);
+        await sql.query(`INSERT INTO admin_audit(actor_id,target_account_id,action,reason) VALUES($1,$1,'team.updated','')`, [actor.id]);
+      }
       return res.rows[0];
     });
     const docs = (await this.db.pool.query('SELECT * FROM team_documents WHERE team_id=$1 ORDER BY created_at ASC', [actor.id])).rows;
@@ -246,16 +306,29 @@ export class TeamsService {
   async deleteDocument(actor: Actor, docId: string) {
     requireRole(actor, 'rescue');
     z.string().uuid().parse(docId);
-    const team = (await this.db.pool.query('SELECT status FROM rescue_teams WHERE account_id=$1', [actor.id])).rows[0];
-    if (team?.status === 'suspended') {
-      throw new ApiError(403, 'TEAM_SUSPENDED', 'Đội đang bị tạm đình chỉ.');
-    }
-    const deleted = await this.db.pool.query(
-      'DELETE FROM team_documents WHERE id=$1 AND team_id=$2 RETURNING storage_key',
-      [docId, actor.id]
-    );
-    if (!deleted.rowCount) throw new ApiError(404, 'DOCUMENT_NOT_FOUND', 'Không tìm thấy tệp minh chứng.');
-    await this.storage.deleteDocument?.(deleted.rows[0].storage_key);
+    const storageKey = await this.db.transaction(async sql => {
+      const team = (await sql.query('SELECT status FROM rescue_teams WHERE account_id=$1 FOR UPDATE', [actor.id])).rows[0];
+      if (team?.status === 'suspended') {
+        throw new ApiError(403, 'TEAM_SUSPENDED', 'Đội đang bị tạm đình chỉ.');
+      }
+      if (team?.status === 'approved') {
+        const countRow = (await sql.query('SELECT count(*)::int AS n FROM team_documents WHERE team_id=$1', [actor.id])).rows[0];
+        if (Number(countRow?.n ?? 0) <= 1) {
+          throw new ApiError(
+            422,
+            'LAST_DOCUMENT_REQUIRED',
+            'Đội đã được phê duyệt cần duy trì ít nhất một tài liệu minh chứng.',
+          );
+        }
+      }
+      const deleted = await sql.query(
+        'DELETE FROM team_documents WHERE id=$1 AND team_id=$2 RETURNING storage_key',
+        [docId, actor.id]
+      );
+      if (!deleted.rowCount) throw new ApiError(404, 'DOCUMENT_NOT_FOUND', 'Không tìm thấy tệp minh chứng.');
+      return deleted.rows[0].storage_key as string;
+    });
+    await this.storage.deleteDocument?.(storageKey);
     return { deleted: true };
   }
 
@@ -295,7 +368,7 @@ export class TeamsService {
     );
     return {
       items: result.rows.map(r => ({
-        ...this.formatTeam(r),
+        ...this.formatTeam(r, [], true),
         documentCount: r.document_count,
         phoneVerified: !!r.phone_verified_at,
         locked: !!r.locked_at,
@@ -334,6 +407,9 @@ export class TeamsService {
         [teamId, body.decision, body.reason, actor.id]
       );
       await sql.query('UPDATE accounts SET team_approved=$2 WHERE id=$1', [teamId, body.decision === 'approved']);
+      if (body.decision === 'suspended') {
+        await this.releaseActiveAssignments(sql, actor, teamId);
+      }
       await sql.query(
         `INSERT INTO admin_audit(actor_id,target_account_id,action,reason) VALUES($1,$2,$3,$4)`,
         [actor.id, teamId, `team.${body.decision}`, body.reason]
@@ -384,7 +460,7 @@ export class TeamsService {
       throw new ApiError(422, 'REASON_REQUIRED', 'Vui lòng nhập lý do khóa tài khoản (ít nhất 3 ký tự).');
     }
     return this.db.transaction(async sql => {
-      const target = (await sql.query('SELECT id FROM accounts WHERE id=$1 FOR UPDATE', [targetId])).rows[0];
+      const target = (await sql.query('SELECT id, role FROM accounts WHERE id=$1 FOR UPDATE', [targetId])).rows[0];
       if (!target) throw new ApiError(404, 'ACCOUNT_NOT_FOUND', 'Không tìm thấy tài khoản.');
       const updated = (await sql.query(
         `UPDATE accounts SET locked_at = ${lock ? 'clock_timestamp()' : 'NULL'} WHERE id=$1 RETURNING id, locked_at`,
@@ -392,6 +468,9 @@ export class TeamsService {
       )).rows[0];
       if (lock) {
         await sql.query('UPDATE sessions SET revoked_at=clock_timestamp() WHERE account_id=$1 AND revoked_at IS NULL', [targetId]);
+        if (target.role === 'rescue') {
+          await this.releaseActiveAssignments(sql, actor, targetId);
+        }
       }
       await sql.query(
         `INSERT INTO admin_audit(actor_id,target_account_id,action,reason) VALUES($1,$2,$3,$4)`,

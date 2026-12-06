@@ -89,7 +89,7 @@ export async function runMaintenance(
              '{landmark}', '""'::jsonb, true
            ),
            '{description}', '"[Đã ẩn sau thời hạn lưu trữ]"'::jsonb, true
-         ) - 'specialNeedsNote',
+         ) - 'specialNotes' - 'specialNeedsNote',
          latitude = ROUND(latitude::numeric, 2)::double precision,
          longitude = ROUND(longitude::numeric, 2)::double precision,
          pii_redacted_at = clock_timestamp()

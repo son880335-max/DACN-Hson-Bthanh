@@ -53,6 +53,18 @@ class ApiController {
     const actor = await this.service.auth.authenticate(token, { allowUnapprovedTeam: true });
     return this.service.auth.recordConsent(actor, body);
   }
+  @Delete('auth/consent') async withdrawConsent(@Headers('authorization') token: string) {
+    const actor = await this.service.auth.authenticate(token, { allowUnapprovedTeam: true });
+    return this.service.auth.withdrawConsent(actor);
+  }
+  @Get('auth/my-data') async myData(@Headers('authorization') token: string) {
+    const actor = await this.service.auth.authenticate(token, { allowUnapprovedTeam: true });
+    return this.service.auth.exportMyData(actor);
+  }
+  @Delete('auth/account') async deleteAccount(@Headers('authorization') token: string, @Body() body: unknown) {
+    const actor = await this.service.auth.authenticate(token, { allowUnapprovedTeam: true });
+    return this.service.auth.deleteAccount(actor, body);
+  }
   @Delete('auth/session') async logout(@Headers('authorization') token: string) {
     await this.service.auth.authenticate(token, { allowUnapprovedTeam: true }); await this.service.auth.logout(token); return { signedOut: true };
   }
@@ -104,6 +116,9 @@ class ApiController {
   @Put('admin/catalogs') async updateCatalogs(@Headers('authorization') token: string, @Body() body: unknown) {
     const actor = await this.service.auth.authenticate(token);
     return this.service.catalogs.updateCatalogs(actor, body);
+  }
+  @Get('public/map/overview') publicMapOverview(@Query() query: unknown) {
+    return this.service.map.publicOverview(query);
   }
   @Get('map/overview') async mapOverview(@Headers('authorization') token: string, @Query() query: unknown) {
     const actor = await this.service.auth.authenticate(token, { allowUnapprovedTeam: true });
@@ -252,10 +267,12 @@ class ApiController {
     @Query('format') format: string | undefined,
     @Query('status') status: string | undefined,
     @Query('days') days: string | undefined,
+    @Query('urgency') urgency: string | undefined,
+    @Query('emergencyOnly') emergencyOnly: string | undefined,
     @Res() response: any,
   ) {
     const actor = await this.service.auth.authenticate(token);
-    const result = await this.service.adminAnalytics.exportReport(actor, { format, status, days });
+    const result = await this.service.adminAnalytics.exportReport(actor, { format, status, days, urgency, emergencyOnly });
     response
       .header('Cache-Control', 'private, no-store')
       .header('Content-Disposition', `attachment; filename="${result.filename}"`);
@@ -397,7 +414,7 @@ export async function createApp(config: AppConfig, db: Database, storage?: Objec
     evidence: new EvidenceService(db, operations, requests, storage, config),
     teams: new TeamsService(db, auth, storage, config),
     map: new MapService(db, config),
-    sms: new SmsService(db, config),
+    sms: new SmsService(db, config, catalogs),
     catalogs,
     adminAnalytics,
     db,
@@ -433,16 +450,38 @@ export async function createApp(config: AppConfig, db: Database, storage?: Objec
   await app.register(rateLimit, { max: 180, timeWindow: '1 minute',
     errorResponseBuilder: () => ({ code: 'RATE_LIMITED', message: 'Có quá nhiều thao tác. Vui lòng thử lại sau.' }) });
   const authRequests = new BoundedRateMap();
+  const publicMapRequests = new BoundedRateMap();
+  const authRateLimitedPaths = new Set([
+    '/api/v1/auth/login',
+    '/api/v1/auth/register',
+    '/api/v1/teams/register',
+    '/api/v1/auth/recovery',
+    '/api/v1/auth/otp/resend',
+    '/api/v1/auth/verify',
+    '/api/v1/auth/recovery/confirm',
+  ]);
   app.getHttpAdapter().getInstance().addHook('onRequest', async (request: any, response: any) => {
     response.header('Cache-Control', 'no-store');
     const pathname = request.url.split('?')[0];
-    if (pathname !== '/api/v1/auth/login' && pathname !== '/api/v1/auth/register' && pathname !== '/api/v1/teams/register') return;
+    if (pathname === '/api/v1/public/map/overview') {
+      const now = Date.now();
+      publicMapRequests.prune(now);
+      const entry = publicMapRequests.get(request.ip) ?? { count: 0, resetAt: now + 60_000 };
+      entry.count++;
+      publicMapRequests.set(request.ip, entry, now);
+      if (entry.count > 60) {
+        return response.code(429).header('Retry-After', Math.max(1, Math.ceil((entry.resetAt - now) / 1000)))
+          .send({ code: 'RATE_LIMITED', message: 'Có quá nhiều yêu cầu xem bản đồ công khai. Vui lòng thử lại sau.' });
+      }
+      return;
+    }
+    if (!authRateLimitedPaths.has(pathname)) return;
     const now = Date.now();
     authRequests.prune(now);
     const entry = authRequests.get(request.ip) ?? { count: 0, resetAt: now + 60_000 };
     entry.count++; authRequests.set(request.ip, entry, now);
     if (entry.count > config.LOGIN_ATTEMPTS_PER_MINUTE) {
-      return response.code(429).header('Retry-After', Math.ceil((entry.resetAt-now)/1000))
+      return response.code(429).header('Retry-After', Math.max(1, Math.ceil((entry.resetAt-now)/1000)))
         .send({ code: 'RATE_LIMITED', message: 'Có quá nhiều lần thao tác. Hãy thử lại sau.' });
     }
   });
