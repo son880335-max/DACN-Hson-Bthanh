@@ -38,6 +38,7 @@ class _PersonalDataRightsSectionState extends State<PersonalDataRightsSection> {
     try {
       final data = await reliefRepository.exportMyPersonalData();
       if (!mounted) return;
+      setState(() => _busy = false);
       final prettyJson = const JsonEncoder.withIndent('  ').convert(data);
       final reqCount = (data['requests'] as List? ?? const []).length;
       final auditCount =
