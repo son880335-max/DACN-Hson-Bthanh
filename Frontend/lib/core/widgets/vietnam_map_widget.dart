@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io' show Directory, File, Platform;
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
@@ -63,6 +64,8 @@ class VietnamMapWidget extends StatefulWidget {
     this.centerLat = 13.8,
     this.centerLon = 111.0,
     this.zoom = 4.6,
+    this.cameraRevision = 0,
+    this.showHazardLegend = false,
     this.offlinePmtilesPath,
     this.markers = const [],
     this.hazards = const [],
@@ -74,6 +77,8 @@ class VietnamMapWidget extends StatefulWidget {
   final double centerLat;
   final double centerLon;
   final double zoom;
+  final int cameraRevision;
+  final bool showHazardLegend;
   final String? offlinePmtilesPath;
   final List<MapMarkerPoint> markers;
   final List<MapHazardPoint> hazards;
@@ -267,14 +272,15 @@ class _VietnamMapWidgetState extends State<VietnamMapWidget> {
       _loadStyle();
       return;
     }
-    final moved = (oldWidget.centerLat - widget.centerLat).abs() > 0.0001 ||
+    final moved = oldWidget.cameraRevision != widget.cameraRevision ||
+        (oldWidget.centerLat - widget.centerLat).abs() > 0.0001 ||
         (oldWidget.centerLon - widget.centerLon).abs() > 0.0001 ||
         (oldWidget.zoom - widget.zoom).abs() > 0.05;
     if (moved) {
       if (_styleReady && _controller != null) {
         _pendingCenter = null;
         _pendingZoom = null;
-        _controller!.moveCamera(
+        _controller!.animateCamera(
           CameraUpdate.newLatLngZoom(
             LatLng(widget.centerLat, widget.centerLon),
             widget.zoom,
@@ -388,6 +394,56 @@ class _VietnamMapWidgetState extends State<VietnamMapWidget> {
     ],
   };
 
+  List<List<double>> _circlePolygonRing(
+    double lat,
+    double lon,
+    int radiusMetres, {
+    int steps = 36,
+  }) {
+    final safeRadius = radiusMetres.clamp(250, 50000).toDouble();
+    final latRad = lat * math.pi / 180.0;
+    final degLat = safeRadius / 111320.0;
+    final degLon = safeRadius / (111320.0 * math.cos(latRad).abs().clamp(0.1, 1.0));
+    final ring = <List<double>>[];
+    for (var i = 0; i <= steps; i++) {
+      final theta = (2.0 * math.pi * i) / steps;
+      ring.add([
+        lon + degLon * math.cos(theta),
+        lat + degLat * math.sin(theta),
+      ]);
+    }
+    return ring;
+  }
+
+  String _hazardColorHex(String severity) => switch (severity) {
+    'danger' => '#DC2626',
+    'severe' => '#EA580C',
+    _ => '#CA8A04',
+  };
+
+  Map<String, dynamic> _hazardPolygonsGeoJson() => {
+    'type': 'FeatureCollection',
+    'features': [
+      for (final h in widget.hazards)
+        {
+          'type': 'Feature',
+          'id': 'poly-${h.id}',
+          'properties': {
+            'id': h.id,
+            'title': h.title,
+            'severity': h.severity,
+            'color': _hazardColorHex(h.severity),
+          },
+          'geometry': {
+            'type': 'Polygon',
+            'coordinates': [
+              _circlePolygonRing(h.latitude, h.longitude, h.radiusMetres),
+            ],
+          },
+        },
+    ],
+  };
+
   Map<String, dynamic> _hazardsGeoJson() => {
     'type': 'FeatureCollection',
     'features': [
@@ -399,11 +455,7 @@ class _VietnamMapWidgetState extends State<VietnamMapWidget> {
             'id': h.id,
             'title': h.title,
             'severity': h.severity,
-            'color': h.severity == 'danger'
-                ? '#DC2626'
-                : h.severity == 'severe'
-                ? '#EA580C'
-                : '#EAB308',
+            'color': _hazardColorHex(h.severity),
           },
           'geometry': {
             'type': 'Point',
@@ -433,16 +485,62 @@ class _VietnamMapWidgetState extends State<VietnamMapWidget> {
 
   Future<void> _syncOverlays(MapLibreMapController ctrl) async {
     try {
+      await _upsertSource(
+        ctrl,
+        'relief-hazard-zones',
+        _hazardPolygonsGeoJson(),
+        () async {
+          await ctrl.addFillLayer(
+            'relief-hazard-zones',
+            'relief-hazard-zones-fill',
+            const FillLayerProperties(
+              fillColor: ['get', 'color'],
+              fillOpacity: 0.32,
+            ),
+          );
+          await ctrl.addLineLayer(
+            'relief-hazard-zones',
+            'relief-hazard-zones-outline',
+            const LineLayerProperties(
+              lineColor: ['get', 'color'],
+              lineWidth: 2.6,
+              lineOpacity: 0.9,
+            ),
+          );
+        },
+      );
       await _upsertSource(ctrl, 'relief-hazards', _hazardsGeoJson(), () async {
+        await ctrl.addCircleLayer(
+          'relief-hazards',
+          'relief-hazards-halo',
+          const CircleLayerProperties(
+            circleColor: ['get', 'color'],
+            circleRadius: 16.0,
+            circleOpacity: 0.28,
+          ),
+        );
         await ctrl.addCircleLayer(
           'relief-hazards',
           'relief-hazards-layer',
           const CircleLayerProperties(
             circleColor: ['get', 'color'],
-            circleRadius: 18.0,
-            circleOpacity: 0.35,
-            circleStrokeColor: ['get', 'color'],
-            circleStrokeWidth: 2.0,
+            circleRadius: 7.5,
+            circleOpacity: 1.0,
+            circleStrokeColor: '#FFFFFF',
+            circleStrokeWidth: 2.4,
+          ),
+        );
+        await ctrl.addSymbolLayer(
+          'relief-hazards',
+          'relief-hazards-labels',
+          const SymbolLayerProperties(
+            textField: ['get', 'title'],
+            textFont: ['Noto Sans Bold'],
+            textSize: 12.0,
+            textColor: '#1E293B',
+            textHaloColor: '#FFFFFF',
+            textHaloWidth: 2.0,
+            textOffset: [0.0, 1.4],
           ),
         );
       });
@@ -486,24 +584,6 @@ class _VietnamMapWidgetState extends State<VietnamMapWidget> {
     }
   }
 
-  void _showMapInfoDialog(BuildContext context) {
-    showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Thông tin bản đồ'),
-        content: const Text(
-          'Bản đồ nền vector từ © OpenFreeMap / © OpenStreetMap contributors, đã lọc ranh giới tranh chấp và hiển thị Quần đảo Hoàng Sa (TP. Đà Nẵng), Quần đảo Trường Sa (Tỉnh Khánh Hòa), Biển Đông (Việt Nam).',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Đóng'),
-          ),
-        ],
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     if (_isHeadlessFlutterTest()) {
@@ -531,7 +611,7 @@ class _VietnamMapWidgetState extends State<VietnamMapWidget> {
               ),
               const SizedBox(height: 4),
               Text(
-                'Biển Đông • Quần đảo Hoàng Sa (Đà Nẵng) • Quần đảo Trường Sa (Khánh Hòa)',
+                'Biển Đông • Quần đảo Hoàng Sa (Việt Nam) • Quần đảo Trường Sa (Việt Nam)',
                 style: AppTypography.secondary.copyWith(fontSize: 12),
               ),
               const SizedBox(height: 8),
@@ -576,40 +656,58 @@ class _VietnamMapWidgetState extends State<VietnamMapWidget> {
                   ),
                 },
               ),
+            if (widget.showHazardLegend)
+              Positioned(
+                top: 8,
+                left: 8,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.94),
+                    borderRadius: BorderRadius.circular(8),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.08),
+                        blurRadius: 6,
+                      ),
+                    ],
+                  ),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _LegendDot(color: Color(0xFFDC2626), label: 'Nguy hiểm'),
+                      SizedBox(width: 8),
+                      _LegendDot(color: Color(0xFFEA580C), label: 'Ngập nặng'),
+                      SizedBox(width: 8),
+                      _LegendDot(color: Color(0xFFCA8A04), label: 'Ngập nhẹ'),
+                    ],
+                  ),
+                ),
+              ),
             Positioned(
               left: 8,
               bottom: 8,
-              child: Material(
-                color: Colors.white.withValues(alpha: 0.92),
-                borderRadius: BorderRadius.circular(6),
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(6),
-                  onTap: () => _showMapInfoDialog(context),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 4,
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(
-                          Icons.info_outline,
-                          size: 13,
-                          color: Color(0xFF0F4C81),
-                        ),
-                        const SizedBox(width: 4),
-                        Text(
-                          widget.offlinePmtilesPath != null
-                              ? 'Bản đồ ngoại tuyến • Hoàng Sa, Trường Sa (VN)'
-                              : '© OpenFreeMap • Hoàng Sa, Trường Sa (VN)',
-                          style: const TextStyle(
-                            fontSize: 10,
-                            color: Color(0xFF0F4C81),
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ],
+              child: IgnorePointer(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 7,
+                    vertical: 3,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.85),
+                    borderRadius: BorderRadius.circular(5),
+                  ),
+                  child: Text(
+                    widget.offlinePmtilesPath != null
+                        ? 'Bản đồ ngoại tuyến • © OpenStreetMap'
+                        : '© OpenFreeMap • © OpenStreetMap',
+                    style: const TextStyle(
+                      fontSize: 10,
+                      color: Color(0xFF334155),
+                      fontWeight: FontWeight.w500,
                     ),
                   ),
                 ),
@@ -618,6 +716,35 @@ class _VietnamMapWidgetState extends State<VietnamMapWidget> {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _LegendDot extends StatelessWidget {
+  const _LegendDot({required this.color, required this.label});
+  final Color color;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 9,
+          height: 9,
+          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+        ),
+        const SizedBox(width: 4),
+        Text(
+          label,
+          style: const TextStyle(
+            fontSize: 10,
+            fontWeight: FontWeight.w600,
+            color: Color(0xFF1E293B),
+          ),
+        ),
+      ],
     );
   }
 }

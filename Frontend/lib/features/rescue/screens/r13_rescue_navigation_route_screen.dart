@@ -13,6 +13,7 @@ import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../core/widgets/app_button.dart';
 import '../../../core/widgets/app_header.dart';
+import '../../../core/widgets/permission_helper.dart';
 import '../../../core/widgets/sync_status.dart';
 import '../../../core/widgets/vietnam_map_widget.dart';
 
@@ -48,6 +49,8 @@ class _R13RescueNavigationRouteScreenState
   String _address = '';
   List<MapHazardPoint> _hazards = [];
   bool _loading = true;
+  bool _locatingOrigin = false;
+  String? _originStatus;
 
   @override
   void initState() {
@@ -97,19 +100,56 @@ class _R13RescueNavigationRouteScreenState
     }
   }
 
-  Future<void> _fetchOriginGps() async {
+  Future<void> _fetchOriginGps({bool interactive = false}) async {
+    if (_locatingOrigin) return;
+    if (mounted) {
+      setState(() => _locatingOrigin = true);
+    }
     try {
+      final outcome = await PermissionHelper.ensureLocationPermission(
+        context,
+        rationale:
+            'Ứng dụng cần vị trí GPS để hiển thị vị trí xuất phát của đội trên bản đồ hành trình.',
+        interactive: interactive,
+      );
+      if (outcome != PermissionOutcome.granted) {
+        if (!mounted) return;
+        setState(() {
+          _originStatus = outcome == PermissionOutcome.serviceDisabled
+              ? 'Định vị GPS đang tắt — chưa hiển thị vị trí xuất phát.'
+              : 'Chưa cấp quyền vị trí — bấm "Cập nhật vị trí của tôi" để bật.';
+        });
+        if (interactive && outcome == PermissionOutcome.denied) {
+          showFailure(
+            context,
+            'Chưa có quyền vị trí để định vị điểm xuất phát.',
+          );
+        }
+        return;
+      }
       final pos = await Geolocator.getCurrentPosition(
         locationSettings: const LocationSettings(
-          timeLimit: Duration(seconds: 5),
+          timeLimit: Duration(seconds: 8),
         ),
       );
       if (!mounted) return;
       setState(() {
         _originLat = pos.latitude;
         _originLon = pos.longitude;
+        _originStatus =
+            'Vị trí của bạn: ${pos.latitude.toStringAsFixed(5)}, ${pos.longitude.toStringAsFixed(5)}';
       });
-    } catch (_) {}
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _originStatus = 'Chưa lấy được tín hiệu GPS hiện tại.';
+      });
+      if (interactive) {
+        showFailure(context, 'Chưa lấy được vị trí GPS hiện tại. Hãy thử lại.');
+      }
+    } finally {
+      if (mounted) setState(() => _locatingOrigin = false);
+    }
   }
 
   Future<void> _openGoogleMaps() async {
@@ -284,6 +324,25 @@ class _R13RescueNavigationRouteScreenState
                           Text(
                             'Cảnh báo ngập/tắc đang hiệu lực: ${_hazards.length}',
                             style: AppTypography.secondary,
+                          ),
+                          if (_originStatus != null) ...[
+                            const SizedBox(height: 6),
+                            Text(_originStatus!, style: AppTypography.secondary),
+                          ],
+                          const SizedBox(height: 8),
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: TextButton.icon(
+                              onPressed: _locatingOrigin
+                                  ? null
+                                  : () => _fetchOriginGps(interactive: true),
+                              icon: const Icon(Icons.my_location, size: 18),
+                              label: Text(
+                                _locatingOrigin
+                                    ? 'Đang lấy vị trí...'
+                                    : 'Cập nhật vị trí của tôi',
+                              ),
+                            ),
                           ),
                         ],
                       ),

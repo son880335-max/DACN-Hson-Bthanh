@@ -18,7 +18,6 @@ import 'package:flood_relief_app/core/theme/app_theme.dart';
 import 'package:flood_relief_app/core/widgets/app_button.dart';
 import 'package:flood_relief_app/features/admin/screens/m02_admin_dashboard_screen.dart';
 import 'package:flood_relief_app/features/admin/screens/m19_admin_statistics_screen.dart';
-import 'package:flood_relief_app/features/auth/screens/a01_role_selection_screen.dart';
 import 'package:flood_relief_app/features/citizen/screens/c02_emergency_sos_screen.dart';
 import 'package:flood_relief_app/features/citizen/screens/c06_request_wizard_step4_review_submit_screen.dart';
 import 'package:flood_relief_app/features/citizen/screens/c07_my_requests_screen.dart';
@@ -137,22 +136,23 @@ void main() {
     expect(find.text('Đăng nhập để theo dõi yêu cầu'), findsOneWidget);
     expect(calls.length, callsBeforeC07);
 
-    // 7. C20ProfileScreen when !signedIn shows clean login card and Rescue/Admin portal (no vertical/horizontal mismatch on A01)
+    // 7. C20ProfileScreen when !signedIn shows clean login/register card and opens unified Citizen/Rescue login
     await tester.pumpWidget(MaterialApp(theme: AppTheme.lightTheme, home: const C20ProfileScreen()));
     await tester.pumpAndSettle();
     expect(find.text('Chưa đăng nhập'), findsOneWidget);
     expect(find.textContaining('Chế độ Khách'), findsNothing);
-    final portalBtn = find.text('Cổng Đội cứu hộ / Quản trị viên');
-    await tester.ensureVisible(portalBtn);
-    await tester.tap(portalBtn);
+    expect(find.text('Cổng Đội cứu hộ / Quản trị viên'), findsNothing);
+    expect(find.widgetWithText(AppButton, 'Đăng ký'), findsOneWidget);
+    final loginBtn = find.widgetWithText(AppButton, 'Đăng nhập');
+    expect(loginBtn, findsOneWidget);
+    await tester.ensureVisible(loginBtn);
+    await tester.tap(loginBtn);
     await tester.pumpAndSettle();
 
-    expect(find.byType(A01RoleSelectionScreen), findsOneWidget);
+    expect(find.text('Người dân'), findsWidgets);
     expect(find.text('Đội cứu hộ'), findsOneWidget);
-    expect(find.text('Dành cho quản trị viên'), findsOneWidget);
+    expect(find.text('Dành cho quản trị viên'), findsNothing);
     expect(find.textContaining('112'), findsNothing);
-    expect(find.widgetWithText(AppButton, 'Đăng nhập'), findsNWidgets(2));
-    expect(find.widgetWithText(AppButton, 'Đăng ký đội cứu hộ'), findsOneWidget);
   });
 
   testWidgets('C02EmergencySosScreen submits isEmergency=true & legalBasis=vital_interest in 1 tap', (tester) async {

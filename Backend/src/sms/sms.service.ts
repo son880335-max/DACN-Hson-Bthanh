@@ -1,11 +1,13 @@
-import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { Actor, normalizePhone, requireAdmin, requireRole } from '../auth/auth.service.js';
 import { CatalogsService } from '../common/catalogs.js';
 import { AppConfig } from '../common/config.js';
 import { Database } from '../common/database.js';
 import { ApiError } from '../common/errors.js';
+import { PushService } from '../common/push.service.js';
 import { reliefTypes, urgencyLevels } from '../requests/schemas.js';
+import { AndroidSmsGatewayClient } from './sms-gateway.client.js';
 
 function safeSecretEqual(provided: string | undefined, expected: string): boolean {
   if (!provided || !expected) return false;
@@ -179,11 +181,33 @@ export function parseSmsSyntax(
   };
 }
 
+function verifyCapcom6Signature(
+  rawBody: string | undefined,
+  signature: string | undefined,
+  timestamp: string | undefined,
+  secret: string
+): boolean {
+  if (!rawBody || !signature || !timestamp || !secret) return false;
+  const expected = createHmac('sha256', secret)
+    .update(`${rawBody}${timestamp}`)
+    .digest('hex');
+  return safeSecretEqual(signature.toLowerCase(), expected.toLowerCase());
+}
+
+export interface InboundWebhookAuth {
+  secret?: string;
+  signature?: string;
+  timestamp?: string;
+  rawBody?: string;
+}
+
 export class SmsService {
   constructor(
     private readonly db: Database,
     private readonly config: AppConfig,
-    private readonly catalogs?: CatalogsService
+    private readonly catalogs?: CatalogsService,
+    private readonly gatewayClient?: AndroidSmsGatewayClient,
+    private readonly push?: PushService
   ) {}
 
   private async getActiveCatalog() {
@@ -294,33 +318,76 @@ export class SmsService {
        VALUES($1, 'outbound', $2, $3, 'sent', $4)`,
       [randomUUID(), phone, body, requestId]
     );
+    if (this.gatewayClient && this.config.SMS_GATEWAY_SEND_REPLIES) {
+      this.gatewayClient.sendSms(phone, body).catch(err => {
+        console.warn('Không gửi được SMS phản hồi qua Android SMS Gateway:', err instanceof Error ? err.message : String(err));
+      });
+    }
     return body;
   }
 
-  async handleInboundWebhook(input: unknown, webhookSecret?: string) {
-    const settings = await this.getSettings();
-    if (!settings.webhookEnabled) {
-      throw new ApiError(503, 'SMS_GATEWAY_DISABLED', 'Cổng tiếp nhận SMS hiện đang tạm tắt bởi quản trị viên.');
-    }
-    if (this.config.NODE_ENV === 'production') {
-      if (this.config.SMS_WEBHOOK_MODE !== 'webhook') {
-        throw new ApiError(503, 'SMS_WEBHOOK_NOT_CONFIGURED', 'Cổng tiếp nhận SMS chưa được cấu hình ở môi trường vận hành.');
+  private normalizeInboundPayload(input: unknown): {
+    ignored?: boolean;
+    from: string;
+    text: string;
+    latitude?: number;
+    longitude?: number;
+  } {
+    if (input && typeof input === 'object' && 'event' in input && 'payload' in input) {
+      const capcom = z.object({
+        event: z.string(),
+        payload: z.object({
+          phoneNumber: z.string().trim().min(6).max(40),
+          message: z.string().max(1000),
+        }).passthrough(),
+      }).passthrough().parse(input);
+      if (capcom.event !== 'sms:received') {
+        return { ignored: true, from: '', text: '' };
       }
-      if (!safeSecretEqual(webhookSecret, this.config.SMS_WEBHOOK_SECRET)) {
-        throw new ApiError(401, 'INVALID_WEBHOOK_SECRET', 'Xác thực webhook SMS không hợp lệ.');
-      }
-    } else if (this.config.SMS_WEBHOOK_MODE === 'webhook') {
-      if (!safeSecretEqual(webhookSecret, this.config.SMS_WEBHOOK_SECRET)) {
-        throw new ApiError(401, 'INVALID_WEBHOOK_SECRET', 'Xác thực webhook SMS không hợp lệ.');
-      }
+      return {
+        from: capcom.payload.phoneNumber,
+        text: capcom.payload.message,
+      };
     }
 
-    const body = z.object({
+    const legacy = z.object({
       from: z.string().trim().min(6).max(40),
       text: z.string().max(1000),
       latitude: z.coerce.number().min(-90).max(90).optional(),
       longitude: z.coerce.number().min(-180).max(180).optional(),
     }).strict().parse(input);
+    return legacy;
+  }
+
+  async handleInboundWebhook(input: unknown, authOrSecret?: string | InboundWebhookAuth) {
+    const auth: InboundWebhookAuth = typeof authOrSecret === 'string'
+      ? { secret: authOrSecret }
+      : (authOrSecret ?? {});
+    const settings = await this.getSettings();
+    if (!settings.webhookEnabled) {
+      throw new ApiError(503, 'SMS_GATEWAY_DISABLED', 'Cổng tiếp nhận SMS hiện đang tạm tắt bởi quản trị viên.');
+    }
+    const checkAuth = () =>
+      safeSecretEqual(auth.secret, this.config.SMS_WEBHOOK_SECRET) ||
+      verifyCapcom6Signature(auth.rawBody, auth.signature, auth.timestamp, this.config.SMS_WEBHOOK_SECRET);
+
+    if (this.config.NODE_ENV === 'production') {
+      if (this.config.SMS_WEBHOOK_MODE !== 'webhook') {
+        throw new ApiError(503, 'SMS_WEBHOOK_NOT_CONFIGURED', 'Cổng tiếp nhận SMS chưa được cấu hình ở môi trường vận hành.');
+      }
+      if (!checkAuth()) {
+        throw new ApiError(401, 'INVALID_WEBHOOK_SECRET', 'Xác thực webhook SMS không hợp lệ.');
+      }
+    } else if (this.config.SMS_WEBHOOK_MODE === 'webhook') {
+      if (!checkAuth()) {
+        throw new ApiError(401, 'INVALID_WEBHOOK_SECRET', 'Xác thực webhook SMS không hợp lệ.');
+      }
+    }
+
+    const body = this.normalizeInboundPayload(input);
+    if (body.ignored) {
+      return { ignored: true };
+    }
 
     const phone = normalizePhone(body.from);
     const msgId = randomUUID();
@@ -498,6 +565,13 @@ export class SmsService {
       `CUUTRO: Da tiep nhan yeu cau #${shortId} (${parsed.value.people} nguoi, ${parsed.value.urgency}). Vui long giu lien lac.`,
       reqId
     );
+    void this.push?.notifyAccount(account.id, {
+      title: 'Đã tiếp nhận yêu cầu qua SMS',
+      body: `Yêu cầu cứu trợ #${shortId} gửi qua SMS của bạn đã được hệ thống tiếp nhận.`,
+      kind: 'sms_received',
+      category: 'requestUpdates',
+      requestId: reqId,
+    });
     return { id: msgId, status: 'processed', requestId: reqId, reply };
   }
 

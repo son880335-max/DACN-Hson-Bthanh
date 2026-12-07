@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:permission_handler/permission_handler.dart';
 
 import '../../../core/widgets/evidence_preview.dart';
+import '../../../core/widgets/permission_helper.dart';
 import '../../../core/data/relief_repository.dart';
 import '../../../core/data/request_draft.dart';
 import '../../../core/data/request_presentation.dart';
@@ -186,8 +186,18 @@ class _C04RequestWizardStep3PhotoScreenState
     try {
       await reliefRepository.saveDraft(_draft);
       if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
-        final permission = await Permission.camera.request();
-        if (!permission.isGranted) throw 'Chưa cấp quyền camera. Bạn có thể cấp quyền trong cài đặt ứng dụng hoặc tiếp tục không có ảnh.';
+        if (!mounted) return;
+        final cameraOutcome = await PermissionHelper.ensureCameraPermission(
+          context,
+          rationale:
+              'Ứng dụng cần quyền máy ảnh để chụp ảnh hiện trường đính kèm vào yêu cầu cứu trợ.',
+        );
+        if (cameraOutcome != PermissionOutcome.granted) {
+          if (cameraOutcome == PermissionOutcome.denied) {
+            throw 'Chưa cấp quyền camera. Bạn có thể cấp quyền hoặc tiếp tục không có ảnh.';
+          }
+          return;
+        }
       }
       final owner = reliefRepository.account?['id'];
       bool? use;

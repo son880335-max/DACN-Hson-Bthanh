@@ -1,4 +1,9 @@
+import 'dart:async';
+import 'dart:io' show Platform;
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:geolocator/geolocator.dart';
 
 import '../../../core/data/api_client.dart';
 import '../../../core/data/place_search.dart';
@@ -7,6 +12,7 @@ import '../../../core/data/request_presentation.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../core/widgets/app_header.dart';
+import '../../../core/widgets/permission_helper.dart';
 import '../../../core/widgets/sync_status.dart';
 import '../../../core/widgets/vietnam_map_widget.dart';
 
@@ -31,8 +37,27 @@ class _C13FloodMapScreenState extends State<C13FloodMapScreen> {
   bool _loading = true;
   bool _wasSignedIn = false;
 
+  final _scrollCtrl = ScrollController();
+  double? _userLat;
+  double? _userLon;
+  bool _locatingUser = false;
+  double? _focusLat;
+  double? _focusLon;
+  double _focusZoom = 13.5;
+  int _cameraRevision = 0;
+  String? _selectedHazardId;
+
   bool get _isAdmin => reliefRepository.account?['role'] == 'admin';
   bool get _isRescue => reliefRepository.account?['role'] == 'rescue';
+
+  bool get _isFlutterTest {
+    if (kIsWeb) return false;
+    try {
+      return Platform.environment.containsKey('FLUTTER_TEST');
+    } catch (_) {
+      return false;
+    }
+  }
 
   @override
   void initState() {
@@ -45,12 +70,82 @@ class _C13FloodMapScreenState extends State<C13FloodMapScreen> {
       });
     }
     _load();
+    if (!kIsWeb && !_isFlutterTest) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_locateUser(interactive: true));
+      });
+    }
   }
 
   @override
   void dispose() {
+    _scrollCtrl.dispose();
     reliefRepository.removeListener(_onAuthStateChanged);
     super.dispose();
+  }
+
+  Future<void> _locateUser({bool interactive = true}) async {
+    if (_locatingUser) return;
+    setState(() => _locatingUser = true);
+    try {
+      final outcome = await PermissionHelper.ensureLocationPermission(
+        context,
+        rationale:
+            'Ứng dụng cần quyền vị trí để hiển thị vị trí hiện tại của bạn và các vùng ngập xung quanh trên bản đồ.',
+        interactive: interactive,
+      );
+      if (outcome != PermissionOutcome.granted) {
+        if (mounted && interactive && outcome == PermissionOutcome.denied) {
+          showFailure(
+            context,
+            'Chưa có quyền vị trí. Bạn vẫn có thể xem các vùng ngập trên bản đồ.',
+          );
+        }
+        return;
+      }
+      final pos = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+          timeLimit: Duration(seconds: 12),
+        ),
+      );
+      if (!mounted) return;
+      setState(() {
+        _userLat = pos.latitude;
+        _userLon = pos.longitude;
+        _focusLat = pos.latitude;
+        _focusLon = pos.longitude;
+        _focusZoom = 13.5;
+        _selectedHazardId = null;
+        _cameraRevision++;
+      });
+    } catch (_) {
+      if (mounted && interactive) {
+        showFailure(context, 'Chưa lấy được vị trí GPS hiện tại.');
+      }
+    } finally {
+      if (mounted) setState(() => _locatingUser = false);
+    }
+  }
+
+  void _focusOnHazard(Map<String, dynamic> hazard) {
+    final lat = (hazard['latitude'] as num?)?.toDouble();
+    final lon = (hazard['longitude'] as num?)?.toDouble();
+    if (lat == null || lon == null) return;
+    setState(() {
+      _selectedHazardId = hazard['id']?.toString();
+      _focusLat = lat;
+      _focusLon = lon;
+      _focusZoom = 14.2;
+      _cameraRevision++;
+    });
+    if (_scrollCtrl.hasClients && _scrollCtrl.offset > 0) {
+      _scrollCtrl.animateTo(
+        0,
+        duration: const Duration(milliseconds: 350),
+        curve: Curves.easeOutCubic,
+      );
+    }
   }
 
   void _onAuthStateChanged() {
@@ -164,6 +259,15 @@ class _C13FloodMapScreenState extends State<C13FloodMapScreen> {
   @override
   Widget build(BuildContext context) {
     final markers = <MapMarkerPoint>[
+      if (_userLat != null && _userLon != null)
+        MapMarkerPoint(
+          id: 'user-location',
+          latitude: _userLat!,
+          longitude: _userLon!,
+          label: 'Vị trí của bạn',
+          colorHex: '#2563EB',
+          radius: 9,
+        ),
       if (_myRequest != null)
         MapMarkerPoint(
           id: 'my-request',
@@ -317,23 +421,69 @@ class _C13FloodMapScreenState extends State<C13FloodMapScreen> {
             if (_loading) const LinearProgressIndicator(),
             Expanded(
               child: ListView(
+                controller: _scrollCtrl,
                 padding: const EdgeInsets.all(16),
                 children: [
-                  VietnamMapWidget(
-                    height: (MediaQuery.sizeOf(context).height * 0.54)
-                        .clamp(360.0, 520.0),
-                    centerLat: hazardPoints.isNotEmpty
-                        ? hazardPoints.first.latitude
-                        : (_myRequest?['latitude'] as num?)?.toDouble() ?? 13.8,
-                    centerLon: hazardPoints.isNotEmpty
-                        ? hazardPoints.first.longitude
-                        : (_myRequest?['longitude'] as num?)?.toDouble() ??
-                              111.0,
-                    zoom: (hazardPoints.isNotEmpty || _myRequest != null)
-                        ? 11.0
-                        : 4.6,
-                    markers: markers,
-                    hazards: hazardPoints,
+                  Stack(
+                    children: [
+                      VietnamMapWidget(
+                        height: (MediaQuery.sizeOf(context).height * 0.54)
+                            .clamp(360.0, 520.0),
+                        centerLat: _focusLat ??
+                            _userLat ??
+                            (_myRequest?['latitude'] as num?)?.toDouble() ??
+                            (hazardPoints.isNotEmpty
+                                ? hazardPoints.first.latitude
+                                : 16.0),
+                        centerLon: _focusLon ??
+                            _userLon ??
+                            (_myRequest?['longitude'] as num?)?.toDouble() ??
+                            (hazardPoints.isNotEmpty
+                                ? hazardPoints.first.longitude
+                                : 107.5),
+                        zoom: _focusLat != null
+                            ? _focusZoom
+                            : (_userLat != null
+                                  ? 13.5
+                                  : ((_myRequest != null ||
+                                            hazardPoints.isNotEmpty)
+                                        ? 11.0
+                                        : 5.2)),
+                        cameraRevision: _cameraRevision,
+                        showHazardLegend: true,
+                        markers: markers,
+                        hazards: hazardPoints,
+                      ),
+                      Positioned(
+                        top: 8,
+                        right: 8,
+                        child: Material(
+                          color: Colors.white.withValues(alpha: 0.94),
+                          shape: const CircleBorder(),
+                          elevation: 2,
+                          child: IconButton(
+                            tooltip: 'Vị trí của tôi',
+                            onPressed: _locatingUser
+                                ? null
+                                : () => _locateUser(interactive: true),
+                            icon: _locatingUser
+                                ? const SizedBox(
+                                    width: 18,
+                                    height: 18,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : Icon(
+                                    Icons.my_location,
+                                    color: _userLat != null
+                                        ? const Color(0xFF2563EB)
+                                        : AppColors.primary,
+                                  ),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                   if (_generatedAt != null) ...[
                     const SizedBox(height: 8),
@@ -361,51 +511,157 @@ class _C13FloodMapScreenState extends State<C13FloodMapScreen> {
                         style: AppTypography.secondary,
                       ),
                     ),
-                  for (final h in _hazards)
-                    Container(
-                      margin: const EdgeInsets.only(bottom: 10),
-                      padding: const EdgeInsets.all(14),
-                      decoration: BoxDecoration(
-                        color: AppColors.surface,
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: AppColors.borderSubtle),
-                      ),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Icon(
-                            h['kind'] == 'road_blocked'
-                                ? Icons.wrong_location_outlined
-                                : Icons.water_drop_outlined,
-                            color: _severityColor((h['severity'] ?? '').toString()),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  '${h['title']} (${_severityLabel((h['severity'] ?? '').toString())})',
-                                  style: AppTypography.cardTitle,
+                  for (final h in _hazards) ...[
+                    Builder(
+                      builder: (context) {
+                        final hid = h['id']?.toString();
+                        final isSelected =
+                            hid != null && hid == _selectedHazardId;
+                        final sevColor = _severityColor(
+                          (h['severity'] ?? '').toString(),
+                        );
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 10),
+                          child: Material(
+                            color: isSelected
+                                ? sevColor.withValues(alpha: 0.08)
+                                : AppColors.surface,
+                            borderRadius: BorderRadius.circular(14),
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(14),
+                              onTap: () => _focusOnHazard(h),
+                              child: Container(
+                                padding: const EdgeInsets.all(14),
+                                decoration: BoxDecoration(
+                                  borderRadius: BorderRadius.circular(14),
+                                  border: Border.all(
+                                    color: isSelected
+                                        ? sevColor
+                                        : AppColors.borderSubtle,
+                                    width: isSelected ? 1.6 : 1,
+                                  ),
                                 ),
-                                if ((h['description'] ?? '').toString().isNotEmpty)
-                                  Text('${h['description']}', style: AppTypography.body),
-                                Text(
-                                  'Cập nhật: ${formatTimestamp(h['updatedAt'])}',
-                                  style: AppTypography.secondary.copyWith(fontSize: 12),
+                                child: Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Container(
+                                      width: 40,
+                                      height: 40,
+                                      decoration: BoxDecoration(
+                                        color: sevColor.withValues(alpha: 0.14),
+                                        borderRadius: BorderRadius.circular(10),
+                                      ),
+                                      child: Icon(
+                                        h['kind'] == 'road_blocked'
+                                            ? Icons.wrong_location_outlined
+                                            : Icons.water_drop_rounded,
+                                        color: sevColor,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 12),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Row(
+                                            children: [
+                                              Expanded(
+                                                child: Text(
+                                                  '${h['title']}',
+                                                  style: AppTypography.cardTitle
+                                                      .copyWith(fontSize: 16),
+                                                ),
+                                              ),
+                                              Container(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                      horizontal: 8,
+                                                      vertical: 2,
+                                                    ),
+                                                decoration: BoxDecoration(
+                                                  color: sevColor.withValues(
+                                                    alpha: 0.14,
+                                                  ),
+                                                  borderRadius:
+                                                      BorderRadius.circular(999),
+                                                ),
+                                                child: Text(
+                                                  _severityLabel(
+                                                    (h['severity'] ?? '')
+                                                        .toString(),
+                                                  ),
+                                                  style: TextStyle(
+                                                    fontSize: 11,
+                                                    fontWeight: FontWeight.w700,
+                                                    color: sevColor,
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                          if ((h['description'] ?? '')
+                                              .toString()
+                                              .isNotEmpty) ...[
+                                            const SizedBox(height: 4),
+                                            Text(
+                                              '${h['description']}',
+                                              style: AppTypography.body
+                                                  .copyWith(fontSize: 14),
+                                            ),
+                                          ],
+                                          const SizedBox(height: 6),
+                                          Row(
+                                            children: [
+                                              Icon(
+                                                Icons.place_outlined,
+                                                size: 14,
+                                                color: sevColor,
+                                              ),
+                                              const SizedBox(width: 4),
+                                              Expanded(
+                                                child: Text(
+                                                  isSelected
+                                                      ? 'Đang xem trên bản đồ'
+                                                      : 'Xem trên bản đồ',
+                                                  overflow: TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                    fontSize: 12,
+                                                    fontWeight: FontWeight.w600,
+                                                    color: sevColor,
+                                                  ),
+                                                ),
+                                              ),
+                                              const SizedBox(width: 6),
+                                              Text(
+                                                formatTimestamp(h['updatedAt']),
+                                                style: AppTypography.secondary
+                                                    .copyWith(fontSize: 11),
+                                              ),
+                                            ],
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    if (_isAdmin)
+                                      IconButton(
+                                        tooltip: 'Gỡ vùng ngập hết hiệu lực',
+                                        icon: const Icon(
+                                          Icons.delete_outline,
+                                          color: AppColors.danger,
+                                        ),
+                                        onPressed: () =>
+                                            _deactivateHazard(h['id']),
+                                      ),
+                                  ],
                                 ),
-                              ],
+                              ),
                             ),
                           ),
-                          if (_isAdmin)
-                            IconButton(
-                              tooltip: 'Gỡ vùng ngập hết hiệu lực',
-                              icon: const Icon(Icons.delete_outline, color: AppColors.danger),
-                              onPressed: () => _deactivateHazard(h['id']),
-                            ),
-                        ],
-                      ),
+                        );
+                      },
                     ),
+                  ],
                 ],
               ),
             ),

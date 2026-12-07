@@ -8,6 +8,7 @@ import { AppConfig } from '../common/config.js';
 import { Database } from '../common/database.js';
 import { ApiError } from '../common/errors.js';
 import { Operations } from '../common/operations.js';
+import { PushService } from '../common/push.service.js';
 import { cancelSchema, feedbackSchema, reportSchema, RequestData, reviewSchema, submitSchema } from './schemas.js';
 
 type Sql = Pick<PoolClient, 'query'>;
@@ -17,6 +18,7 @@ export class RequestsService {
     private readonly operations: Operations,
     private readonly config: AppConfig,
     private readonly catalogs?: CatalogsService,
+    private readonly push?: PushService,
   ) {}
 
   private async validateAgainstCatalog(data: RequestData) {
@@ -194,7 +196,8 @@ export class RequestsService {
     requireAdmin(actor, 'requests:review');
     requireAdmin(actor, 'requests:read');
     const body = reviewSchema.parse(input);
-    return this.operations.run(actor, body.operationId, `request.review:${id}`, { decision: body.decision, reason: body.reason, revision }, async sql => {
+    const pendingPushes: Array<{ accountId: string; title: string; body: string; kind: string }> = [];
+    const receipt = await this.operations.run(actor, body.operationId, `request.review:${id}`, { decision: body.decision, reason: body.reason, revision }, async sql => {
       await this.lockAccount(sql, actor);
       const prior = await this.row(sql, id, true); this.version(prior, revision);
       if (prior.stage === 'cancelled' || prior.stage === 'completed') throw new ApiError(409, 'REQUEST_CLOSED', 'Yêu cầu đã kết thúc, không thể đổi kết quả xác minh.');
@@ -203,29 +206,53 @@ export class RequestsService {
       await this.event(sql, result.rows[0], actor, 'reviewed', { decision: body.decision, reason: body.reason });
       const label = { valid: 'hợp lệ', needs_info: 'cần bổ sung thông tin', invalid: 'không hợp lệ' }[body.decision];
       const noticeKind = body.decision === 'needs_info' ? 'needs_info' : 'review';
+      const citizenMessage = `Yêu cầu của bạn được đánh dấu ${label}.${body.reason ? ' ' + body.reason : ''}`;
       await sql.query('INSERT INTO notices(account_id,request_id,kind,message) VALUES($1,$2,$3,$4)',
-        [prior.owner_id, id, noticeKind, `Yêu cầu của bạn được đánh dấu ${label}.${body.reason ? ' ' + body.reason : ''}`]);
+        [prior.owner_id, id, noticeKind, citizenMessage]);
+      pendingPushes.push({
+        accountId: prior.owner_id,
+        title: 'Cập nhật xác minh yêu cầu',
+        body: citizenMessage,
+        kind: noticeKind,
+      });
       if (body.decision === 'needs_info' || body.decision === 'invalid') {
         const activeAssign = await sql.query('SELECT rescuer_id FROM assignments WHERE request_id=$1 AND ended_at IS NULL', [id]);
         if (activeAssign.rowCount) {
+          const teamMessage = `Quản trị đã cập nhật trạng thái xác minh nhiệm vụ thành "${label}".${body.reason ? ' Lý do: ' + body.reason : ''}`;
           await sql.query(
             'INSERT INTO notices(account_id,request_id,kind,message) VALUES($1,$2,$3,$4)',
             [
               activeAssign.rows[0].rescuer_id,
               id,
               'task.review_changed',
-              `Quản trị đã cập nhật trạng thái xác minh nhiệm vụ thành "${label}".${body.reason ? ' Lý do: ' + body.reason : ''}`,
+              teamMessage,
             ],
           );
+          pendingPushes.push({
+            accountId: activeAssign.rows[0].rescuer_id,
+            title: 'Thay đổi xác minh nhiệm vụ',
+            body: teamMessage,
+            kind: 'task.review_changed',
+          });
         }
       }
       return this.receipt(result.rows[0]);
     });
+    for (const item of pendingPushes) {
+      void this.push?.notifyAccount(item.accountId, {
+        title: item.title,
+        body: item.body,
+        kind: item.kind,
+        requestId: id,
+      });
+    }
+    return receipt;
   }
   async report(actor: Actor, id: string, input: unknown) {
     requireRole(actor, 'rescue');
     const body = reportSchema.parse(input);
-    return this.operations.run(actor, body.operationId, `request.report:${id}`, { reason: body.reason }, async sql => {
+    let ownerToNotify: string | null = null;
+    const receipt = await this.operations.run(actor, body.operationId, `request.report:${id}`, { reason: body.reason }, async sql => {
       await this.lockAccount(sql, actor);
       const row = await this.row(sql, id, true);
       const reportId = randomUUID();
@@ -234,8 +261,18 @@ export class RequestsService {
       await this.event(sql, result.rows[0], actor, 'reported');
       await sql.query('INSERT INTO notices(account_id,request_id,kind,message) VALUES($1,$2,$3,$4)',
         [row.owner_id, id, 'verification_needed', 'Yêu cầu có thông tin cần quản trị kiểm tra thêm. Đây chưa phải kết luận giả mạo.']);
+      ownerToNotify = row.owner_id;
       return { reportId, requestId: id, serverSavedAt: new Date(result.rows[0].updated_at).toISOString() };
     });
+    if (ownerToNotify) {
+      void this.push?.notifyAccount(ownerToNotify, {
+        title: 'Yêu cầu cần kiểm tra thêm',
+        body: 'Yêu cầu có thông tin cần quản trị kiểm tra thêm. Đây chưa phải kết luận giả mạo.',
+        kind: 'verification_needed',
+        requestId: id,
+      });
+    }
+    return receipt;
   }
   async canReadPrivate(
     actor: Actor,

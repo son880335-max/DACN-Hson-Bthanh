@@ -4,6 +4,7 @@ import { Actor, requireAdmin, requireRole } from '../auth/auth.service.js';
 import { AppConfig } from '../common/config.js';
 import { Database } from '../common/database.js';
 import { ApiError } from '../common/errors.js';
+import { PushService } from '../common/push.service.js';
 import { vietnamProvinces } from '../common/vietnam-regions.js';
 
 const emptyToUndefined = (v: unknown) => (typeof v === 'string' && v.trim() === '' ? undefined : v);
@@ -42,6 +43,7 @@ export class MapService {
   constructor(
     private readonly db: Database,
     private readonly config: AppConfig,
+    private readonly push?: PushService,
   ) {}
 
   private formatHazard(row: any) {
@@ -222,6 +224,7 @@ export class MapService {
     }
     const data = hazardSchema.parse(input);
     const id = randomUUID();
+    let alertPush: { accountIds: string[]; message: string } | null = null;
     const row = await this.db.transaction(async sql => {
       const res = await sql.query(
         `INSERT INTO flood_hazards(id,kind,severity,title,description,province,latitude,longitude,radius_metres,reported_by,updated_by)
@@ -235,7 +238,7 @@ export class MapService {
         const areaSuffix = data.province ? ` tại ${data.province}` : '';
         const detailSuffix = data.description ? `: ${data.description}` : '';
         const alertMessage = `Cảnh báo nguy hiểm${areaSuffix} - ${data.title}${detailSuffix}`.slice(0, 500);
-        await sql.query(
+        const inserted = await sql.query(
           `INSERT INTO notices(account_id, request_id, kind, message)
            SELECT id, NULL, 'flood_alert', $1
            FROM accounts
@@ -244,12 +247,26 @@ export class MapService {
              AND deleted_at IS NULL
              AND phone_verified_at IS NOT NULL
            ORDER BY created_at DESC
-           LIMIT 5000`,
+           LIMIT 5000
+           RETURNING account_id`,
           [alertMessage]
         );
+        alertPush = {
+          accountIds: inserted.rows.map(r => String(r.account_id)),
+          message: alertMessage,
+        };
       }
       return res.rows[0];
     });
+    if (alertPush && this.push?.isEnabled()) {
+      const pushData: { accountIds: string[]; message: string } = alertPush;
+      void this.push.notifyAccounts(pushData.accountIds, {
+        title: 'Cảnh báo lũ lụt khẩn cấp',
+        body: pushData.message,
+        kind: 'flood_alert',
+        category: 'floodAlerts',
+      });
+    }
     return this.formatHazard(row);
   }
 

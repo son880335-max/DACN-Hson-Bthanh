@@ -8,13 +8,14 @@ import multipart from '@fastify/multipart';
 import rateLimit from '@fastify/rate-limit';
 import { S3Client } from '@aws-sdk/client-s3';
 import { AuthService, requireAdmin, requireRole } from './auth/auth.service.js';
-import { AutoVerifyPhoneVerifier, ConsoleOtpPhoneVerifier, NotConfiguredPhoneVerifier, PhoneVerifier } from './auth/phone-verifier.js';
+import { AutoVerifyPhoneVerifier, ConsoleOtpPhoneVerifier, NotConfiguredPhoneVerifier, PhoneVerifier, SmsGatewayPhoneVerifier } from './auth/phone-verifier.js';
 import { AdminAnalyticsService } from './admin/admin-analytics.service.js';
 import { CatalogsService } from './common/catalogs.js';
 import { AppConfig } from './common/config.js';
 import { Database } from './common/database.js';
 import { ApiError, ApiErrorFilter } from './common/errors.js';
 import { Operations } from './common/operations.js';
+import { PushService } from './common/push.service.js';
 import { BoundedRateMap } from './common/rate-limit-map.js';
 import { EvidenceService } from './evidence/evidence.service.js';
 import { LocalObjectStorage, MAX_TEAM_DOCUMENT_BYTES, ObjectStorage, S3ObjectStorage } from './evidence/storage.js';
@@ -24,6 +25,7 @@ import { adminListOfflineConflicts, adminResolveOfflineConflict } from './dispat
 import { expectedRevision } from './requests/schemas.js';
 import { vietnamProvinces } from './common/vietnam-regions.js';
 import { MapService } from './map/map.service.js';
+import { AndroidSmsGatewayClient } from './sms/sms-gateway.client.js';
 import { SmsService } from './sms/sms.service.js';
 import { TeamsService } from './teams/teams.service.js';
 
@@ -35,6 +37,7 @@ interface Services {
   teams: TeamsService;
   map: MapService;
   sms: SmsService;
+  push: PushService;
   catalogs: CatalogsService;
   adminAnalytics: AdminAnalyticsService;
   db: Database;
@@ -108,6 +111,14 @@ class ApiController {
     const actor = await this.service.auth.authenticate(token, { allowUnapprovedTeam: true });
     return this.service.auth.updateNotificationPreferences(actor, body);
   }
+  @Post('auth/push-token') async registerPushToken(@Headers('authorization') token: string, @Body() body: unknown) {
+    const actor = await this.service.auth.authenticate(token, { allowUnapprovedTeam: true });
+    return this.service.push.registerToken(actor, body);
+  }
+  @Delete('auth/push-token') async unregisterPushToken(@Headers('authorization') token: string, @Body() body: unknown) {
+    const actor = await this.service.auth.authenticate(token, { allowUnapprovedTeam: true });
+    return this.service.push.unregisterToken(actor, body);
+  }
   @Get('catalogs') async catalogs(@Headers('authorization') token: string) {
     await this.service.auth.authenticate(token, { allowUnapprovedTeam: true });
     const dynamicCatalogs = await this.service.catalogs.getCatalogs();
@@ -156,8 +167,19 @@ class ApiController {
     const actor = await this.service.auth.authenticate(token);
     return this.service.sms.setSmsPin(actor, body);
   }
-  @Post('webhooks/sms/inbound') smsInbound(@Body() body: unknown, @Headers('x-sms-webhook-secret') secret?: string) {
-    return this.service.sms.handleInboundWebhook(body, secret);
+  @Post('webhooks/sms/inbound') smsInbound(
+    @Body() body: unknown,
+    @Headers('x-sms-webhook-secret') secret?: string,
+    @Headers('x-signature') signature?: string,
+    @Headers('x-timestamp') timestamp?: string,
+    @Req() req?: any
+  ) {
+    return this.service.sms.handleInboundWebhook(body, {
+      secret,
+      signature,
+      timestamp,
+      rawBody: req?.rawWebhookBody,
+    });
   }
   @Get('admin/sms/settings') async getSmsSettings(@Headers('authorization') token: string) {
     const actor = await this.service.auth.authenticate(token);
@@ -380,11 +402,22 @@ class HealthController {
 
 export async function createApp(config: AppConfig, db: Database, storage?: ObjectStorage, phoneVerifier?: PhoneVerifier) {
   const operations = new Operations(db);
+  const push = new PushService(db, config);
+  const gatewayClient = config.SMS_GATEWAY_API_URL && config.SMS_GATEWAY_USERNAME && config.SMS_GATEWAY_PASSWORD
+    ? new AndroidSmsGatewayClient({
+        apiUrl: config.SMS_GATEWAY_API_URL,
+        username: config.SMS_GATEWAY_USERNAME,
+        password: config.SMS_GATEWAY_PASSWORD,
+        simNumber: config.SMS_GATEWAY_SIM_NUMBER,
+      })
+    : undefined;
   let verifier = phoneVerifier;
   if (!verifier) {
     if (config.NODE_ENV !== 'production' && config.DEMO_AUTO_VERIFY) {
       console.warn('DEMO_AUTO_VERIFY đang bật: số điện thoại KHÔNG được xác minh thật');
       verifier = new AutoVerifyPhoneVerifier(db);
+    } else if (config.OTP_SENDER_MODE === 'sms_gateway' && gatewayClient) {
+      verifier = new SmsGatewayPhoneVerifier(gatewayClient);
     } else if (config.NODE_ENV !== 'production' && config.OTP_SENDER_MODE === 'console') {
       console.warn('OTP_SENDER_MODE=console đang bật: mã OTP được in ra console máy chủ (chỉ dùng phát triển)');
       verifier = new ConsoleOtpPhoneVerifier();
@@ -394,7 +427,7 @@ export async function createApp(config: AppConfig, db: Database, storage?: Objec
   }
   const auth = new AuthService(db, config, verifier);
   const catalogs = new CatalogsService(db);
-  const requests = new RequestsService(db, operations, config, catalogs);
+  const requests = new RequestsService(db, operations, config, catalogs, push);
   const adminAnalytics = new AdminAnalyticsService(db);
   if (!storage) {
     if (process.env.STORAGE_BACKEND === 's3') {
@@ -413,13 +446,14 @@ export async function createApp(config: AppConfig, db: Database, storage?: Objec
     requests,
     evidence: new EvidenceService(db, operations, requests, storage, config),
     teams: new TeamsService(db, auth, storage, config),
-    map: new MapService(db, config),
-    sms: new SmsService(db, config, catalogs),
+    map: new MapService(db, config, push),
+    sms: new SmsService(db, config, catalogs, gatewayClient, push),
+    push,
     catalogs,
     adminAnalytics,
     db,
   };
-  @Module({ controllers: [ApiController, HealthController, dispatchController(db, auth, operations)], providers: [{ provide: SERVICES, useValue: services }] })
+  @Module({ controllers: [ApiController, HealthController, dispatchController(db, auth, operations, push)], providers: [{ provide: SERVICES, useValue: services }] })
   class AppModule {}
   const app = await NestFactory.create<NestFastifyApplication>(AppModule,
     new FastifyAdapter({
@@ -460,6 +494,18 @@ export async function createApp(config: AppConfig, db: Database, storage?: Objec
     '/api/v1/auth/verify',
     '/api/v1/auth/recovery/confirm',
   ]);
+  app.getHttpAdapter().getInstance().addHook('preParsing', async (request: any, _reply: any, payload: any) => {
+    const pathname = (request.url || '').split('?')[0];
+    if (pathname !== '/api/v1/webhooks/sms/inbound') return payload;
+    const chunks: Buffer[] = [];
+    for await (const chunk of payload) {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    }
+    const raw = Buffer.concat(chunks);
+    request.rawWebhookBody = raw.toString('utf8');
+    const { Readable } = await import('node:stream');
+    return Readable.from(raw);
+  });
   app.getHttpAdapter().getInstance().addHook('onRequest', async (request: any, response: any) => {
     response.header('Cache-Control', 'no-store');
     const pathname = request.url.split('?')[0];

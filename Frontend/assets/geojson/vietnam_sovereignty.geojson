@@ -5,7 +5,7 @@
     {
       "type": "Feature",
       "properties": {
-        "name": "Quần đảo Hoàng Sa\n(TP. Đà Nẵng, Việt Nam)",
+        "name": "Quần đảo Hoàng Sa\n(Việt Nam)",
         "kind": "archipelago_label",
         "sovereignty": "VN"
       },
@@ -17,7 +17,7 @@
     {
       "type": "Feature",
       "properties": {
-        "name": "Quần đảo Trường Sa\n(Tỉnh Khánh Hòa, Việt Nam)",
+        "name": "Quần đảo Trường Sa\n(Việt Nam)",
         "kind": "archipelago_label",
         "sovereignty": "VN"
       },

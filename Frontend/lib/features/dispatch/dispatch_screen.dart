@@ -4,15 +4,18 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../core/data/api_client.dart';
 import '../../core/data/relief_repository.dart';
 import '../../core/data/request_draft.dart';
 import '../../core/data/request_presentation.dart';
+import '../../core/theme/app_colors.dart';
+import '../../core/theme/app_typography.dart';
 import '../../core/widgets/evidence_preview.dart';
 import '../../core/widgets/notices_dialog.dart';
-import '../citizen/screens/c02_request_wizard_step1_screen.dart';
+import '../../core/widgets/permission_helper.dart';
 import '../citizen/screens/c08_request_detail_waiting_screen.dart';
 import '../citizen/screens/c10_track_rescue_screen.dart';
 import '../rescue/screens/r13_rescue_navigation_route_screen.dart';
@@ -127,24 +130,19 @@ class _DispatchScreenState extends State<DispatchScreen> {
   Future<void> locate() async {
     setState(() => locating = true);
     try {
-      if (!await Geolocator.isLocationServiceEnabled()) {
-        throw const ApiFailure(
-          0,
-          'LOCATION_OFF',
-          'Hãy bật dịch vụ vị trí để lọc khoảng cách.',
-        );
-      }
-      var permission = await Geolocator.checkPermission();
-      if (permission == LocationPermission.denied) {
-        permission = await Geolocator.requestPermission();
-      }
-      if (permission != LocationPermission.always &&
-          permission != LocationPermission.whileInUse) {
-        throw const ApiFailure(
-          0,
-          'LOCATION_DENIED',
-          'Chưa có quyền vị trí. Bạn vẫn có thể lọc theo nhu cầu.',
-        );
+      final outcome = await PermissionHelper.ensureLocationPermission(
+        context,
+        rationale:
+            'Ứng dụng cần vị trí GPS để lọc và sắp xếp các yêu cầu cứu trợ gần đội của bạn nhất.',
+      );
+      if (outcome != PermissionOutcome.granted) {
+        if (mounted && outcome == PermissionOutcome.denied) {
+          message(
+            context,
+            'Chưa có quyền vị trí. Bạn vẫn có thể lọc theo nhu cầu.',
+          );
+        }
+        return;
       }
       final value = await Geolocator.getCurrentPosition(
         locationSettings: const LocationSettings(
@@ -284,20 +282,8 @@ class _DispatchScreenState extends State<DispatchScreen> {
               const SizedBox(height: 12),
             ],
             if (citizen) ...[
-              FilledButton.icon(
-                onPressed: () async {
-                  await Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => const C02RequestWizardStep1Screen(),
-                    ),
-                  );
-                  if (mounted) await load();
-                },
-                icon: const Icon(Icons.add),
-                label: const Text('Soạn yêu cầu cứu trợ'),
-              ),
-              const SizedBox(height: 12),
               const Text('Lịch sử yêu cầu đã gửi'),
+              const SizedBox(height: 8),
             ],
             if (admin) ...[
               TextField(
@@ -753,9 +739,15 @@ class _DispatchDetailState extends State<DispatchDetail> {
   }
 
   Future<void> _completeTask() async {
-    final result = await showDialog<Json>(
+    final result = await showModalBottomSheet<Json>(
       context: context,
-      builder: (_) => _CompleteTaskDialog(
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: AppColors.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (_) => _CompleteTaskSheet(
         defaultPeople: ((current ?? widget.item)['people'] as num?)?.toInt(),
       ),
     );
@@ -768,6 +760,98 @@ class _DispatchDetailState extends State<DispatchDetail> {
     await submit();
   }
 
+  Future<void> _callCitizen(String rawPhone) async {
+    final cleaned = rawPhone.replaceAll(RegExp(r'[^+\d]'), '');
+    if (cleaned.length < 8) return;
+    final uri = Uri(scheme: 'tel', path: cleaned);
+    try {
+      await launchUrl(uri);
+    } catch (_) {
+      if (mounted) message(context, 'Không mở được ứng dụng gọi điện.');
+    }
+  }
+
+  int _stepForStatus(String? s) => switch (s) {
+    'accepted' => 0,
+    'travelling' => 1,
+    'arrived' => 2,
+    'completed' => 3,
+    _ => -1,
+  };
+
+  Color _statusColor(String? s) => switch (s) {
+    'completed' => AppColors.success,
+    'arrived' || 'travelling' || 'accepted' => AppColors.primary,
+    'cancelled' || 'invalid' => AppColors.danger,
+    _ => const Color(0xFFD97706),
+  };
+
+  Widget _sectionCard({
+    required String title,
+    required IconData icon,
+    Color iconColor = AppColors.primary,
+    required List<Widget> children,
+  }) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppColors.borderSubtle),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(icon, size: 20, color: iconColor),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  title,
+                  style: AppTypography.cardTitle.copyWith(fontSize: 16),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          ...children,
+        ],
+      ),
+    );
+  }
+
+  Widget _infoRow(IconData icon, String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, size: 17, color: AppColors.textMuted),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text.rich(
+              TextSpan(
+                style: AppTypography.body.copyWith(fontSize: 15, height: 1.4),
+                children: [
+                  TextSpan(
+                    text: '$label: ',
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.textSecondary,
+                    ),
+                  ),
+                  TextSpan(text: value),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final item = current ?? widget.item;
@@ -778,9 +862,12 @@ class _DispatchDetailState extends State<DispatchDetail> {
         ? Map<String, dynamic>.from(current!['contact'] as Map)
         : <String, dynamic>{};
     final status = item['status'] as String?;
-    final typesList = ((item['types'] as List?) ?? (data['types'] as List?) ?? const []);
+    final typesList =
+        ((item['types'] as List?) ?? (data['types'] as List?) ?? const []);
     final isEmergency =
         item['isEmergency'] == true || data['isEmergency'] == true;
+    final urgency = (item['urgency'] ?? data['urgency'] ?? '').toString();
+    final people = (item['people'] ?? data['people'] ?? 1);
     final legalBasis =
         (item['legalBasis'] ?? data['legalBasis'] ?? '').toString();
     final enabled = !busy && pending == null;
@@ -791,251 +878,768 @@ class _DispatchDetailState extends State<DispatchDetail> {
       'arrived',
     ].contains(status);
     final overview = waiting && current == null;
+    final statusColor = _statusColor(status);
+    final progressStep = _stepForStatus(status);
+    final phoneStr = (contact['phone'] ?? '').toString().trim();
+    final canCall = phoneStr.isNotEmpty && !phoneStr.startsWith('[');
+
+    final elderly = (data['elderly'] as num?)?.toInt() ?? 0;
+    final children = (data['children'] as num?)?.toInt() ?? 0;
+    final disabled = (data['disabled'] as num?)?.toInt() ?? 0;
+    final special = (data['special'] as num?)?.toInt() ?? 0;
+    final vulnerableChips = <String>[
+      if (elderly > 0) 'Người cao tuổi: $elderly',
+      if (children > 0) 'Trẻ em: $children',
+      if (disabled > 0) 'Người khuyết tật: $disabled',
+      if (special > 0) 'Chăm sóc đặc biệt: $special',
+    ];
+
+    final showStickyRescueBar =
+        overview || (current != null && !admin && !citizen && active);
+
     return Scaffold(
+      backgroundColor: AppColors.canvas,
       appBar: AppBar(
+        backgroundColor: AppColors.surface,
+        foregroundColor: AppColors.textPrimary,
+        elevation: 0,
         title: Text(overview ? 'Tóm tắt nhiệm vụ' : 'Chi tiết yêu cầu'),
+        actions: [
+          if (!overview)
+            IconButton(
+              tooltip: 'Tải lại chi tiết',
+              onPressed: busy ? null : read,
+              icon: const Icon(Icons.refresh),
+            ),
+        ],
       ),
+      bottomNavigationBar: showStickyRescueBar
+          ? SafeArea(
+              child: Container(
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+                decoration: const BoxDecoration(
+                  color: AppColors.surface,
+                  border: Border(
+                    top: BorderSide(color: AppColors.borderSubtle),
+                  ),
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (overview)
+                      FilledButton.icon(
+                        style: dispatchPrimary.copyWith(
+                          backgroundColor: const WidgetStatePropertyAll(
+                            AppColors.primary,
+                          ),
+                        ),
+                        onPressed:
+                            enabled ? () => send({'action': 'claim'}) : null,
+                        icon: const Icon(Icons.handshake_outlined),
+                        label: const Text('Nhận nhiệm vụ'),
+                      )
+                    else if (status == 'accepted' || status == 'travelling')
+                      FilledButton.icon(
+                        style: dispatchPrimary.copyWith(
+                          backgroundColor: const WidgetStatePropertyAll(
+                            AppColors.primary,
+                          ),
+                        ),
+                        onPressed: enabled
+                            ? () => send({
+                                'action': 'progress',
+                                'progress': status == 'accepted'
+                                    ? 'travelling'
+                                    : 'arrived',
+                              })
+                            : null,
+                        icon: Icon(
+                          status == 'accepted'
+                              ? Icons.directions_boat_outlined
+                              : Icons.where_to_vote_outlined,
+                        ),
+                        label: Text(
+                          status == 'accepted'
+                              ? 'Đang di chuyển'
+                              : 'Xác nhận đã đến nơi',
+                        ),
+                      )
+                    else if (status == 'arrived')
+                      FilledButton.icon(
+                        style: dispatchPrimary.copyWith(
+                          backgroundColor: const WidgetStatePropertyAll(
+                            AppColors.success,
+                          ),
+                        ),
+                        onPressed: enabled ? _completeTask : null,
+                        icon: const Icon(Icons.check_circle_outline),
+                        label: const Text('Hoàn thành nhiệm vụ'),
+                      ),
+                    if (!overview) ...[
+                      const SizedBox(height: 6),
+                      TextButton(
+                        onPressed: enabled ? () => withReason('return') : null,
+                        style: TextButton.styleFrom(
+                          foregroundColor: AppColors.danger,
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        child: const Text('Trả nhiệm vụ về chờ'),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            )
+          : null,
       body: SafeArea(
         child: ListView(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
           children: [
-            if (isEmergency)
-              Align(
-                alignment: Alignment.centerLeft,
-                child: Container(
-                  margin: const EdgeInsets.only(bottom: 8),
+            if (busy)
+              const Padding(
+                padding: EdgeInsets.only(bottom: 10),
+                child: LinearProgressIndicator(),
+              ),
+            if (error != null)
+              Container(
+                margin: const EdgeInsets.only(bottom: 12),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: AppColors.warningContainer,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: AppColors.warningBorder),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(
+                      Icons.warning_amber_rounded,
+                      color: AppColors.warning,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(error!, style: AppTypography.secondary),
+                    ),
+                    if (!overview)
+                      TextButton(
+                        onPressed: read,
+                        child: const Text('Tải lại chi tiết'),
+                      ),
+                  ],
+                ),
+              ),
+            if (pending != null && !busy)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: FilledButton.icon(
+                  onPressed: submit,
+                  icon: const Icon(Icons.sync),
+                  label: const Text('Thử lại cùng thao tác'),
+                ),
+              ),
+
+            // 1. Header trạng thái & tiến độ
+            Container(
+              margin: const EdgeInsets.only(bottom: 12),
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: isEmergency
+                    ? const Color(0xFFFFF5F5)
+                    : AppColors.surface,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(
+                  color: isEmergency
+                      ? const Color(0xFFFCA5A5)
+                      : AppColors.borderSubtle,
+                  width: isEmergency ? 1.4 : 1,
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      if (isEmergency)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFDC2626),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.sos, size: 15, color: Colors.white),
+                              SizedBox(width: 5),
+                              Text(
+                                'SOS KHẨN CẤP',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: statusColor.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          statuses[status] ?? '',
+                          style: TextStyle(
+                            color: statusColor,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                      if (urgency.isNotEmpty)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 9,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: urgency == 'Khẩn cấp'
+                                ? AppColors.dangerContainer
+                                : AppColors.surfaceContainerLow,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            urgency,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: urgency == 'Khẩn cấp'
+                                  ? AppColors.danger
+                                  : AppColors.textSecondary,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: SelectableText(
+                          'Mã yêu cầu: ${shortRequestId(id)}',
+                          style: AppTypography.secondary.copyWith(fontSize: 13),
+                        ),
+                      ),
+                      if (item['teamName'] != null)
+                        Flexible(
+                          child: Text(
+                            'Đội: ${item['teamName']}',
+                            style: AppTypography.secondaryMedium.copyWith(
+                              fontSize: 13,
+                              color: AppColors.primaryDark,
+                            ),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                    ],
+                  ),
+                  if (legalBasis == 'vital_interest') ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      'Căn cứ pháp lý: Bảo vệ tính mạng khẩn cấp (Luật BVDLCN 2025)',
+                      style: AppTypography.secondary.copyWith(fontSize: 12),
+                    ),
+                  ],
+                  if (item['linked'] == true) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      'Đây là yêu cầu liên kết. Trạng thái lấy từ yêu cầu chính.',
+                      style: AppTypography.secondary.copyWith(fontSize: 12),
+                    ),
+                  ],
+                  if (progressStep >= 0) ...[
+                    const SizedBox(height: 14),
+                    Row(
+                      children: [
+                        for (var i = 0; i < 4; i++)
+                          Expanded(
+                            child: Column(
+                              children: [
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: Container(
+                                        height: 3,
+                                        color: i == 0
+                                            ? Colors.transparent
+                                            : (progressStep >= i
+                                                  ? AppColors.primary
+                                                  : AppColors.borderSubtle),
+                                      ),
+                                    ),
+                                    CircleAvatar(
+                                      radius: 9,
+                                      backgroundColor: progressStep >= i
+                                          ? AppColors.primary
+                                          : AppColors.borderSubtle,
+                                      child: Icon(
+                                        progressStep >= i
+                                            ? Icons.check
+                                            : Icons.circle,
+                                        size: progressStep >= i ? 11 : 5,
+                                        color: Colors.white,
+                                      ),
+                                    ),
+                                    Expanded(
+                                      child: Container(
+                                        height: 3,
+                                        color: i == 3
+                                            ? Colors.transparent
+                                            : (progressStep > i
+                                                  ? AppColors.primary
+                                                  : AppColors.borderSubtle),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  const [
+                                    'Tiếp nhận',
+                                    'Đang đi',
+                                    'Đã tới',
+                                    'Hoàn thành',
+                                  ][i],
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: progressStep >= i
+                                        ? FontWeight.w600
+                                        : FontWeight.w400,
+                                    color: progressStep >= i
+                                        ? AppColors.primaryDark
+                                        : AppColors.textMuted,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+
+            // 2. Card Nhu cầu & Đối tượng cần cứu trợ
+            _sectionCard(
+              title: 'Nhu cầu & Tình trạng',
+              icon: Icons.volunteer_activism_outlined,
+              children: [
+                Container(
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 4,
+                    horizontal: 12,
+                    vertical: 10,
                   ),
                   decoration: BoxDecoration(
-                    color: const Color(0xFFDC2626),
-                    borderRadius: BorderRadius.circular(6),
+                    color: AppColors.primaryContainer,
+                    borderRadius: BorderRadius.circular(12),
                   ),
-                  child: const Row(
-                    mainAxisSize: MainAxisSize.min,
+                  child: Row(
                     children: [
-                      Icon(Icons.sos, size: 16, color: Colors.white),
-                      SizedBox(width: 6),
-                      Text(
-                        'SOS KHẨN CẤP',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 12,
-                          fontWeight: FontWeight.bold,
+                      const Icon(
+                        Icons.groups_outlined,
+                        color: AppColors.primaryDark,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          urgency.isNotEmpty
+                              ? '$urgency · $people người'
+                              : '$people người cần hỗ trợ',
+                          style: AppTypography.cardTitle.copyWith(
+                            fontSize: 16,
+                            color: AppColors.primaryDark,
+                          ),
                         ),
                       ),
                     ],
                   ),
                 ),
-              ),
-            SelectableText(id),
-            Text(
-              statuses[status] ?? '',
-              style: Theme.of(context).textTheme.headlineSmall,
-            ),
-            Text('${item['urgency'] ?? data['urgency'] ?? ''} · ${item['people'] ?? data['people'] ?? 1} người'),
-            if (typesList.isNotEmpty) Text(typesList.join(', ')),
-            if (legalBasis == 'vital_interest')
-              const Text(
-                'Căn cứ pháp lý: Bảo vệ tính mạng khẩn cấp (Luật BVDLCN 2025)',
-              ),
-            if (item['teamName'] != null)
-              Text('Đội phụ trách: ${item['teamName']}'),
-            if (item['linked'] == true)
-              const Text(
-                'Đây là yêu cầu liên kết. Trạng thái lấy từ yêu cầu chính.',
-              ),
-            if (error != null) Text(error!),
-            if (busy) const LinearProgressIndicator(),
-            if (data.isNotEmpty) ...[
-              const Divider(),
-              Text('Tình trạng: ${data['description'] ?? ''}'),
-              if (typesList.isNotEmpty)
-                Text('Loại nhu cầu: ${typesList.join(', ')}'),
-              Text(
-                'Nhóm yếu thế: Người cao tuổi: ${data['elderly'] ?? 0} • Trẻ em: ${data['children'] ?? 0} • Khuyết tật: ${data['disabled'] ?? 0} • Chăm sóc đặc biệt: ${data['special'] ?? 0}',
-              ),
-              if ((data['specialNotes'] ?? '').toString().trim().isNotEmpty)
-                Text('Ghi chú chăm sóc: ${data['specialNotes']}'),
-              Text('Địa chỉ: ${data['address'] ?? ''}'),
-              Text('Chỉ dẫn: ${data['landmark'] ?? ''}'),
-              Text('Liên hệ: ${contact['name'] ?? ''} · ${contact['phone'] ?? ''}'),
-              if (current?['location'] case final Map location)
-                Text(
-                  'Tọa độ: ${location['latitude']}, ${location['longitude']}',
-                ),
-            ],
-            if (overview)
-              FilledButton(
-                style: dispatchPrimary,
-                onPressed: enabled ? () => send({'action': 'claim'}) : null,
-                child: const Text('Nhận nhiệm vụ'),
-              ),
-            if (current != null && !admin && !citizen && active) ...[
-              if (status == 'accepted' || status == 'travelling') ...[
-                FilledButton(
-                  style: dispatchPrimary,
-                  onPressed: enabled
-                      ? () => send({
-                          'action': 'progress',
-                          'progress': status == 'accepted'
-                              ? 'travelling'
-                              : 'arrived',
-                        })
-                      : null,
-                  child: Text(
-                    status == 'accepted' ? 'Đang di chuyển' : 'Xác nhận đã đến nơi',
+                if (typesList.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      for (final t in typesList)
+                        Chip(
+                          label: Text(t.toString()),
+                          visualDensity: VisualDensity.compact,
+                          backgroundColor: AppColors.surfaceContainerLow,
+                        ),
+                    ],
                   ),
-                ),
-                const SizedBox(height: 8),
-              ] else if (status == 'arrived') ...[
-                FilledButton.icon(
-                  style: dispatchPrimary,
-                  onPressed: enabled ? _completeTask : null,
-                  icon: const Icon(Icons.check_circle_outline),
-                  label: const Text('Hoàn thành nhiệm vụ'),
-                ),
-                const SizedBox(height: 8),
-              ],
-              OutlinedButton(
-                onPressed: () {
-                  final loc = current?['location'] as Json?;
-                  Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => R13RescueNavigationRouteScreen(
-                        taskId: id,
-                        address: (data['address'] ?? '').toString(),
-                        targetLat: (loc?['latitude'] as num?)?.toDouble(),
-                        targetLon: (loc?['longitude'] as num?)?.toDouble(),
-                      ),
+                ],
+                if (vulnerableChips.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  Text(
+                    'Nhóm ưu tiên cần chú ý:',
+                    style: AppTypography.secondaryMedium.copyWith(
+                      fontSize: 13,
+                      color: AppColors.warning,
                     ),
-                  );
-                },
-                child: const Text('Xem bản đồ & Dẫn đường'),
+                  ),
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      for (final c in vulnerableChips)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppColors.warningContainer,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: AppColors.warningBorder),
+                          ),
+                          child: Text(
+                            c,
+                            style: const TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color: AppColors.warning,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+                if ((data['description'] ?? '').toString().trim().isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  Text(
+                    '${data['description']}',
+                    style: AppTypography.body.copyWith(fontSize: 15),
+                  ),
+                ],
+                if ((data['specialNotes'] ?? '').toString().trim().isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  _infoRow(
+                    Icons.medical_information_outlined,
+                    'Ghi chú chăm sóc',
+                    '${data['specialNotes']}',
+                  ),
+                ],
+              ],
+            ),
+
+            // 3. Card Địa điểm & Liên hệ
+            if (data.isNotEmpty)
+              _sectionCard(
+                title: 'Địa điểm & Liên hệ',
+                icon: Icons.location_on_outlined,
+                children: [
+                  if ((data['address'] ?? '').toString().trim().isNotEmpty)
+                    _infoRow(
+                      Icons.home_outlined,
+                      'Địa chỉ',
+                      '${data['address']}',
+                    ),
+                  if ((data['landmark'] ?? '').toString().trim().isNotEmpty)
+                    _infoRow(
+                      Icons.signpost_outlined,
+                      'Chỉ dẫn',
+                      '${data['landmark']}',
+                    ),
+                  if ((contact['name'] ?? '').toString().trim().isNotEmpty ||
+                      phoneStr.isNotEmpty)
+                    _infoRow(
+                      Icons.person_outline,
+                      'Liên hệ',
+                      '${contact['name'] ?? ''}${phoneStr.isNotEmpty ? ' · $phoneStr' : ''}',
+                    ),
+                  if (current?['location'] case final Map location)
+                    _infoRow(
+                      Icons.gps_fixed,
+                      'Tọa độ',
+                      '${(location['latitude'] as num?)?.toStringAsFixed(5) ?? location['latitude']}, ${(location['longitude'] as num?)?.toStringAsFixed(5) ?? location['longitude']}',
+                    ),
+                  if (current != null && !admin && !citizen && active) ...[
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        if (canCall) ...[
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: () => _callCitizen(phoneStr),
+                              icon: const Icon(Icons.call_outlined, size: 18),
+                              label: const Text('Gọi điện'),
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: AppColors.success,
+                                minimumSize: const Size(0, 44),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                        ],
+                        Expanded(
+                          flex: canCall ? 2 : 1,
+                          child: OutlinedButton.icon(
+                            onPressed: () {
+                              final loc = current?['location'] as Json?;
+                              Navigator.of(context).push(
+                                MaterialPageRoute<void>(
+                                  builder: (_) =>
+                                      R13RescueNavigationRouteScreen(
+                                        taskId: id,
+                                        address:
+                                            (data['address'] ?? '').toString(),
+                                        targetLat:
+                                            (loc?['latitude'] as num?)
+                                                ?.toDouble(),
+                                        targetLon:
+                                            (loc?['longitude'] as num?)
+                                                ?.toDouble(),
+                                      ),
+                                ),
+                              );
+                            },
+                            icon: const Icon(Icons.map_outlined, size: 18),
+                            label: const Text('Xem bản đồ & Dẫn đường'),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: AppColors.primary,
+                              minimumSize: const Size(0, 44),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ],
               ),
-              const SizedBox(height: 8),
-              OutlinedButton(
-                onPressed: enabled ? () => withReason('return') : null,
-                child: const Text('Trả nhiệm vụ về chờ'),
-              ),
-              const SizedBox(height: 8),
-            ],
+
             if (admin &&
                 current != null &&
                 active &&
                 item['linked'] != true &&
-                item['verification'] == 'valid') ...[
-              FilledButton(
-                onPressed: enabled ? assign : null,
-                child: Text(status == 'waiting' ? 'Phân công' : 'Chuyển đội'),
+                item['verification'] == 'valid')
+              _sectionCard(
+                title: 'Điều phối quản trị',
+                icon: Icons.admin_panel_settings_outlined,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: FilledButton(
+                          onPressed: enabled ? assign : null,
+                          child: Text(
+                            status == 'waiting' ? 'Phân công' : 'Chuyển đội',
+                          ),
+                        ),
+                      ),
+                      if (status == 'waiting') ...[
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: OutlinedButton(
+                            onPressed:
+                                enabled ? () => withReason('link') : null,
+                            child: const Text('Liên kết với yêu cầu chính'),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ],
               ),
-              const SizedBox(height: 8),
-              if (status == 'waiting') ...[
-                OutlinedButton(
-                  onPressed: enabled ? () => withReason('link') : null,
-                  child: const Text('Liên kết với yêu cầu chính'),
-                ),
-                const SizedBox(height: 8),
-              ],
-            ],
+
+            // 4. Kết quả cứu trợ & Bằng chứng
             if (current?['outcome'] != null ||
                 (current?['completionEvidence'] as List?)?.isNotEmpty == true ||
-                current?['feedback'] != null) ...[
-              const Divider(height: 24),
-              Text(
-                'Kết quả cứu trợ & Bằng chứng',
-                style: Theme.of(context).textTheme.titleMedium,
-              ),
-              const SizedBox(height: 8),
-              if (current?['outcome'] case final Json outcome) ...[
-                if (outcome['completedAt'] != null)
-                  Text(
-                    'Thời gian hoàn thành: ${formatTimestamp(outcome['completedAt']?.toString(), seconds: true)}',
-                  ),
-                if (outcome['peopleReached'] != null)
-                  Text('Số người đã tiếp cận: ${outcome['peopleReached']} người'),
-                if ((outcome['deliveredItems'] as List? ?? []).isNotEmpty)
-                  Text(
-                    'Hàng đã giao: ${(outcome['deliveredItems'] as List).map((d) => '${d['type']} (${d['quantity']} ${d['unit'] ?? 'phần'})').join(', ')}',
-                  ),
-                if ((outcome['notes'] ?? '').toString().isNotEmpty)
-                  Text('Ghi chú: ${outcome['notes']}'),
-              ],
-              if (current?['completionEvidence'] case final List compEv
-                  when compEv.isNotEmpty) ...[
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    for (final ev in compEv)
-                      Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          RemoteEvidencePreview(id: ev['id'].toString()),
-                          if (ev['capturedAt'] != null)
-                            Text(
-                              formatTimestamp(ev['capturedAt']?.toString()),
-                              style: Theme.of(context).textTheme.bodySmall,
-                            ),
-                        ],
+                current?['feedback'] != null)
+              _sectionCard(
+                title: 'Kết quả cứu trợ & Bằng chứng',
+                icon: Icons.verified_outlined,
+                iconColor: AppColors.success,
+                children: [
+                  if (current?['outcome'] case final Json outcome) ...[
+                    if (outcome['completedAt'] != null)
+                      _infoRow(
+                        Icons.schedule,
+                        'Thời gian hoàn thành',
+                        formatTimestamp(
+                          outcome['completedAt']?.toString(),
+                          seconds: true,
+                        ),
+                      ),
+                    if (outcome['peopleReached'] != null)
+                      _infoRow(
+                        Icons.people_outline,
+                        'Số người đã tiếp cận',
+                        '${outcome['peopleReached']} người',
+                      ),
+                    if ((outcome['deliveredItems'] as List? ?? []).isNotEmpty)
+                      _infoRow(
+                        Icons.inventory_2_outlined,
+                        'Hàng đã giao',
+                        (outcome['deliveredItems'] as List)
+                            .map(
+                              (d) =>
+                                  '${d['type']} (${d['quantity']} ${d['unit'] ?? 'phần'})',
+                            )
+                            .join(', '),
+                      ),
+                    if ((outcome['notes'] ?? '').toString().isNotEmpty)
+                      _infoRow(
+                        Icons.notes_outlined,
+                        'Ghi chú',
+                        '${outcome['notes']}',
                       ),
                   ],
-                ),
-              ],
-              if (current?['feedback'] case final Json fb) ...[
-                const SizedBox(height: 8),
-                Text(
-                  'Phản hồi của người dân: ${fb['confirmedReceived'] == true ? 'Đã nhận hỗ trợ' : 'Chưa xác nhận'}${fb['rating'] != null ? ' • ${fb['rating']}/5 sao' : ''}',
-                ),
-                if ((fb['comment'] ?? '').toString().isNotEmpty)
-                  Text('Nhận xét: ${fb['comment']}'),
-              ],
-              const Divider(height: 24),
-            ],
-            if ((citizen || admin) && current != null) ...[
-              OutlinedButton(
-                onPressed: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) =>
-                        C08RequestDetailWaitingScreen(requestId: id),
-                  ),
-                ),
-                child: Text(
-                  admin ? 'Hồ sơ xác minh' : 'Nội dung và ảnh đã gửi',
-                ),
+                  if (current?['completionEvidence'] case final List compEv
+                      when compEv.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 10,
+                      runSpacing: 10,
+                      children: [
+                        for (final ev in compEv)
+                          Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              RemoteEvidencePreview(id: ev['id'].toString()),
+                              if (ev['capturedAt'] != null)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 4),
+                                  child: Text(
+                                    formatTimestamp(
+                                      ev['capturedAt']?.toString(),
+                                    ),
+                                    style: AppTypography.secondary.copyWith(
+                                      fontSize: 11,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                      ],
+                    ),
+                  ],
+                  if (current?['feedback'] case final Json fb) ...[
+                    const Divider(height: 20),
+                    _infoRow(
+                      Icons.rate_review_outlined,
+                      'Phản hồi của người dân',
+                      '${fb['confirmedReceived'] == true ? 'Đã nhận hỗ trợ' : 'Chưa xác nhận'}${fb['rating'] != null ? ' • ${fb['rating']}/5 sao' : ''}',
+                    ),
+                    if ((fb['comment'] ?? '').toString().isNotEmpty)
+                      _infoRow(
+                        Icons.comment_outlined,
+                        'Nhận xét',
+                        '${fb['comment']}',
+                      ),
+                  ],
+                ],
               ),
-              if (citizen)
-                OutlinedButton(
-                  onPressed: () => Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => C10TrackRescueScreen(requestId: id),
+
+            if ((citizen || admin) && current != null)
+              _sectionCard(
+                title: 'Thao tác nhanh',
+                icon: Icons.open_in_new,
+                children: [
+                  OutlinedButton(
+                    onPressed: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) =>
+                            C08RequestDetailWaitingScreen(requestId: id),
+                      ),
+                    ),
+                    child: Text(
+                      admin ? 'Hồ sơ xác minh' : 'Nội dung và ảnh đã gửi',
                     ),
                   ),
-                  child: const Text('Theo dõi trên bản đồ'),
-                ),
-            ],
-            if (pending != null && !busy)
-              FilledButton(
-                onPressed: submit,
-                child: const Text('Thử lại cùng thao tác'),
+                  if (citizen) ...[
+                    const SizedBox(height: 8),
+                    OutlinedButton(
+                      onPressed: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => C10TrackRescueScreen(requestId: id),
+                        ),
+                      ),
+                      child: const Text('Theo dõi trên bản đồ'),
+                    ),
+                  ],
+                ],
               ),
-            if (error != null && !overview)
-              OutlinedButton(
-                onPressed: read,
-                child: const Text('Tải lại chi tiết'),
-              ),
-            for (final event in (current?['events'] as List? ?? []))
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text(
-                  eventLabels[event['action']] ?? 'Cập nhật nhiệm vụ',
-                ),
-                subtitle: Text(
-                  '${event['at']}${event['details']?['reason'] == null ? '' : '\nLý do: ${event['details']['reason']}'}',
-                ),
+
+            // 5. Lịch sử diễn biến
+            if ((current?['events'] as List? ?? []).isNotEmpty)
+              _sectionCard(
+                title: 'Lịch sử diễn biến',
+                icon: Icons.timeline,
+                children: [
+                  for (final event in (current?['events'] as List? ?? []))
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Container(
+                            margin: const EdgeInsets.only(top: 5),
+                            width: 8,
+                            height: 8,
+                            decoration: const BoxDecoration(
+                              color: AppColors.primary,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  eventLabels[event['action']] ??
+                                      'Cập nhật nhiệm vụ',
+                                  style: AppTypography.bodyMedium.copyWith(
+                                    fontSize: 15,
+                                  ),
+                                ),
+                                Text(
+                                  formatTimestamp(
+                                    event['at']?.toString(),
+                                    seconds: true,
+                                  ),
+                                  style: AppTypography.secondary.copyWith(
+                                    fontSize: 12,
+                                  ),
+                                ),
+                                if (event['details']?['reason'] != null)
+                                  Text(
+                                    'Lý do: ${event['details']['reason']}',
+                                    style: AppTypography.secondary.copyWith(
+                                      fontSize: 13,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
               ),
           ],
         ),
@@ -1060,21 +1664,21 @@ final dispatchOutline = OutlinedButton.styleFrom(
   minimumSize: const Size(48, 48),
 );
 
-class _CompleteTaskDialog extends StatefulWidget {
-  const _CompleteTaskDialog({this.defaultPeople});
+class _CompleteTaskSheet extends StatefulWidget {
+  const _CompleteTaskSheet({this.defaultPeople});
   final int? defaultPeople;
 
   @override
-  State<_CompleteTaskDialog> createState() => _CompleteTaskDialogState();
+  State<_CompleteTaskSheet> createState() => _CompleteTaskSheetState();
 }
 
-class _CompleteTaskDialogState extends State<_CompleteTaskDialog> {
+class _CompleteTaskSheetState extends State<_CompleteTaskSheet> {
   final _peopleCtrl = TextEditingController();
   final _notesCtrl = TextEditingController();
   final _qtyCtrl = TextEditingController();
   final _unitCtrl = TextEditingController(text: 'phần');
   final List<Json> _delivered = [];
-  final List<String> _evidenceIds = [];
+  final List<({String id, Uint8List bytes})> _photos = [];
   final _picker = ImagePicker();
   String? _selectedType;
   bool _uploadingPhoto = false;
@@ -1100,9 +1704,19 @@ class _CompleteTaskDialogState extends State<_CompleteTaskDialog> {
     super.dispose();
   }
 
+  void _stepPeople(int delta) {
+    final currentVal = int.tryParse(_peopleCtrl.text.trim()) ?? 0;
+    final next = (currentVal + delta).clamp(0, 5000);
+    setState(() => _peopleCtrl.text = '$next');
+  }
+
   void _addDeliveredItem() {
     final qty = double.tryParse(_qtyCtrl.text.trim());
-    if (_selectedType == null || qty == null || !qty.isFinite || qty <= 0 || qty > 100000) {
+    if (_selectedType == null ||
+        qty == null ||
+        !qty.isFinite ||
+        qty <= 0 ||
+        qty > 100000) {
       message(context, 'Nhập số lượng hàng cứu trợ từ lớn hơn 0 đến 100000.');
       return;
     }
@@ -1135,7 +1749,24 @@ class _CompleteTaskDialogState extends State<_CompleteTaskDialog> {
   }
 
   Future<void> _pickPhoto(ImageSource source) async {
-    if (_uploadingPhoto || _evidenceIds.length >= 3) return;
+    if (_uploadingPhoto || _photos.length >= 3) return;
+    if (source == ImageSource.camera) {
+      final cameraOutcome = await PermissionHelper.ensureCameraPermission(
+        context,
+        rationale:
+            'Ứng dụng cần quyền máy ảnh để chụp ảnh minh chứng hoàn thành nhiệm vụ cứu trợ.',
+      );
+      if (!mounted) return;
+      if (cameraOutcome != PermissionOutcome.granted) {
+        if (cameraOutcome == PermissionOutcome.denied) {
+          message(
+            context,
+            'Chưa cấp quyền máy ảnh. Bạn vẫn có thể chọn ảnh có sẵn hoặc hoàn thành không cần ảnh.',
+          );
+        }
+        return;
+      }
+    }
     setState(() => _uploadingPhoto = true);
     try {
       final file = await _picker.pickImage(
@@ -1149,16 +1780,18 @@ class _CompleteTaskDialogState extends State<_CompleteTaskDialog> {
       double? lat;
       double? lon;
       try {
-        final perm = await Geolocator.checkPermission();
-        if (perm == LocationPermission.always ||
-            perm == LocationPermission.whileInUse) {
-          final pos = await Geolocator.getCurrentPosition(
-            locationSettings: const LocationSettings(
-              timeLimit: Duration(seconds: 6),
-            ),
-          );
-          lat = pos.latitude;
-          lon = pos.longitude;
+        if (await Geolocator.isLocationServiceEnabled()) {
+          final perm = await Geolocator.checkPermission();
+          if (perm == LocationPermission.always ||
+              perm == LocationPermission.whileInUse) {
+            final pos = await Geolocator.getCurrentPosition(
+              locationSettings: const LocationSettings(
+                timeLimit: Duration(seconds: 6),
+              ),
+            );
+            lat = pos.latitude;
+            lon = pos.longitude;
+          }
         }
       } catch (_) {}
       final uploaded = await reliefRepository.uploadCompletionEvidence(
@@ -1169,7 +1802,7 @@ class _CompleteTaskDialogState extends State<_CompleteTaskDialog> {
       );
       if (!mounted) return;
       setState(() {
-        _evidenceIds.add(uploaded['id'].toString());
+        _photos.add((id: uploaded['id'].toString(), bytes: bytes));
       });
     } catch (e) {
       if (mounted) message(context, e.toString());
@@ -1196,8 +1829,8 @@ class _CompleteTaskDialogState extends State<_CompleteTaskDialog> {
     if (_delivered.isNotEmpty) {
       payload['deliveredItems'] = _delivered;
     }
-    if (_evidenceIds.isNotEmpty) {
-      payload['evidenceIds'] = _evidenceIds;
+    if (_photos.isNotEmpty) {
+      payload['evidenceIds'] = _photos.map((p) => p.id).toList();
     }
     final notes = _notesCtrl.text.trim();
     if (notes.isNotEmpty) {
@@ -1209,139 +1842,391 @@ class _CompleteTaskDialogState extends State<_CompleteTaskDialog> {
   @override
   Widget build(BuildContext context) {
     final catalogTypes = reliefRepository.reliefTypes;
-    return AlertDialog(
-      title: const Text('Hoàn thành nhiệm vụ'),
-      scrollable: true,
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const Text(
-            'Bạn có thể bấm "Hoàn thành ngay" để xác nhận nhanh, hoặc ghi thêm kết quả thực tế nếu cần.',
-          ),
-          const SizedBox(height: 12),
-          SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            title: const Text('Ghi kết quả & ảnh sau cứu trợ (tùy chọn)'),
-            value: _showDetails,
-            onChanged: (v) => setState(() => _showDetails = v),
-          ),
-          if (_showDetails) ...[
-            const SizedBox(height: 8),
-            TextField(
-              controller: _peopleCtrl,
-              keyboardType: TextInputType.number,
-              decoration: const InputDecoration(
-                labelText: 'Số người đã tiếp cận thực tế',
+    final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+    final maxHeight = MediaQuery.of(context).size.height * 0.9;
+
+    return Padding(
+      padding: EdgeInsets.only(bottom: bottomInset),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: maxHeight),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(height: 10),
+            Container(
+              width: 38,
+              height: 4,
+              decoration: BoxDecoration(
+                color: AppColors.border,
+                borderRadius: BorderRadius.circular(2),
               ),
             ),
-            const SizedBox(height: 12),
-            Text(
-              'Hàng cứu trợ đã cung cấp',
-              style: Theme.of(context).textTheme.titleSmall,
-            ),
-            const SizedBox(height: 6),
-            Row(
-              children: [
-                Expanded(
-                  flex: 2,
-                  child: DropdownButtonFormField<String>(
-                    initialValue: catalogTypes.contains(_selectedType)
-                        ? _selectedType
-                        : (catalogTypes.isNotEmpty ? catalogTypes.first : null),
-                    isExpanded: true,
-                    decoration: const InputDecoration(labelText: 'Loại hàng'),
-                    items: [
-                      for (final t in catalogTypes)
-                        DropdownMenuItem(
-                          value: t,
-                          child: Text(t, overflow: TextOverflow.ellipsis),
-                        ),
-                    ],
-                    onChanged: (v) => setState(() => _selectedType = v),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: TextField(
-                    controller: _qtyCtrl,
-                    keyboardType: TextInputType.number,
-                    decoration: const InputDecoration(labelText: 'Số lượng'),
-                  ),
-                ),
-                IconButton(
-                  tooltip: 'Thêm hàng đã giao',
-                  onPressed: _addDeliveredItem,
-                  icon: const Icon(Icons.add_circle_outline),
-                ),
-              ],
-            ),
-            if (_delivered.isNotEmpty) ...[
-              const SizedBox(height: 6),
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 12, 8, 8),
+              child: Row(
                 children: [
-                  for (var i = 0; i < _delivered.length; i++)
-                    InputChip(
-                      label: Text(
-                        '${_delivered[i]['type']}: ${_delivered[i]['quantity']} ${_delivered[i]['unit']}',
-                      ),
-                      onDeleted: () => setState(() => _delivered.removeAt(i)),
+                  const Icon(
+                    Icons.task_alt,
+                    color: AppColors.success,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Hoàn thành nhiệm vụ',
+                      style: AppTypography.sectionTitle,
                     ),
+                  ),
+                  IconButton(
+                    tooltip: 'Đóng',
+                    onPressed: () => Navigator.pop(context),
+                    icon: const Icon(Icons.close),
+                  ),
                 ],
               ),
-            ],
-            const SizedBox(height: 12),
-            Text(
-              'Ảnh sau cứu trợ (${_evidenceIds.length}/3)',
-              style: Theme.of(context).textTheme.titleSmall,
             ),
-            const SizedBox(height: 6),
-            Wrap(
-              spacing: 8,
-              children: [
-                OutlinedButton.icon(
-                  onPressed: _uploadingPhoto || _evidenceIds.length >= 3
-                      ? null
-                      : () => _pickPhoto(ImageSource.camera),
-                  icon: const Icon(Icons.camera_alt_outlined),
-                  label: const Text('Chụp ảnh'),
+            const Divider(height: 1, color: AppColors.borderSubtle),
+            Flexible(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Material(
+                      color: AppColors.surfaceContainerLow,
+                      borderRadius: BorderRadius.circular(12),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 4,
+                        ),
+                        child: SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: Text(
+                            'Ghi kết quả & ảnh sau cứu trợ (tùy chọn)',
+                            style: AppTypography.bodyMedium.copyWith(
+                              fontSize: 15,
+                            ),
+                          ),
+                          subtitle: Text(
+                            'Tắt nếu muốn xác nhận hoàn thành nhanh 1 chạm',
+                            style: AppTypography.secondary.copyWith(
+                              fontSize: 12,
+                            ),
+                          ),
+                          value: _showDetails,
+                          activeThumbColor: AppColors.primary,
+                          onChanged: (v) => setState(() => _showDetails = v),
+                        ),
+                      ),
+                    ),
+                    if (_showDetails) ...[
+                      const SizedBox(height: 14),
+                      // Số người đã tiếp cận
+                      Container(
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: AppColors.surface,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: AppColors.borderSubtle),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Số người đã tiếp cận thực tế',
+                              style: AppTypography.bodyMedium.copyWith(
+                                fontSize: 15,
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            Row(
+                              children: [
+                                IconButton.filledTonal(
+                                  onPressed: () => _stepPeople(-1),
+                                  icon: const Icon(Icons.remove),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: TextField(
+                                    controller: _peopleCtrl,
+                                    keyboardType: TextInputType.number,
+                                    textAlign: TextAlign.center,
+                                    decoration: const InputDecoration(
+                                      isDense: true,
+                                      hintText: '0',
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                IconButton.filledTonal(
+                                  onPressed: () => _stepPeople(1),
+                                  icon: const Icon(Icons.add),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      // Hàng cứu trợ đã giao
+                      Container(
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: AppColors.surface,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: AppColors.borderSubtle),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Hàng cứu trợ đã cung cấp',
+                              style: AppTypography.bodyMedium.copyWith(
+                                fontSize: 15,
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                            DropdownButtonFormField<String>(
+                              initialValue: catalogTypes.contains(_selectedType)
+                                  ? _selectedType
+                                  : (catalogTypes.isNotEmpty
+                                        ? catalogTypes.first
+                                        : null),
+                              isExpanded: true,
+                              decoration: const InputDecoration(
+                                labelText: 'Loại hàng',
+                                isDense: true,
+                              ),
+                              items: [
+                                for (final t in catalogTypes)
+                                  DropdownMenuItem(
+                                    value: t,
+                                    child: Text(
+                                      t,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                              ],
+                              onChanged: (v) =>
+                                  setState(() => _selectedType = v),
+                            ),
+                            const SizedBox(height: 10),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: TextField(
+                                    controller: _qtyCtrl,
+                                    keyboardType: TextInputType.number,
+                                    decoration: const InputDecoration(
+                                      labelText: 'Số lượng',
+                                      isDense: true,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: TextField(
+                                    controller: _unitCtrl,
+                                    decoration: const InputDecoration(
+                                      labelText: 'Đơn vị',
+                                      isDense: true,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                FilledButton.tonalIcon(
+                                  onPressed: _addDeliveredItem,
+                                  icon: const Icon(Icons.add, size: 18),
+                                  label: const Text('Thêm'),
+                                ),
+                              ],
+                            ),
+                            if (_delivered.isNotEmpty) ...[
+                              const SizedBox(height: 10),
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 6,
+                                children: [
+                                  for (var i = 0; i < _delivered.length; i++)
+                                    InputChip(
+                                      label: Text(
+                                        '${_delivered[i]['type']}: ${_delivered[i]['quantity']} ${_delivered[i]['unit']}',
+                                      ),
+                                      onDeleted: () => setState(
+                                        () => _delivered.removeAt(i),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      // Ảnh sau cứu trợ có xem trước ngay lập tức
+                      Container(
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: AppColors.surface,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: AppColors.borderSubtle),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    'Ảnh sau cứu trợ (${_photos.length}/3)',
+                                    style: AppTypography.bodyMedium.copyWith(
+                                      fontSize: 15,
+                                    ),
+                                  ),
+                                ),
+                                if (_uploadingPhoto)
+                                  const SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: 10),
+                            if (_photos.isNotEmpty) ...[
+                              Wrap(
+                                spacing: 10,
+                                runSpacing: 10,
+                                children: [
+                                  for (var i = 0; i < _photos.length; i++)
+                                    Stack(
+                                      clipBehavior: Clip.none,
+                                      children: [
+                                        ClipRRect(
+                                          borderRadius: BorderRadius.circular(
+                                            10,
+                                          ),
+                                          child: Image.memory(
+                                            _photos[i].bytes,
+                                            width: 88,
+                                            height: 88,
+                                            fit: BoxFit.cover,
+                                          ),
+                                        ),
+                                        Positioned(
+                                          top: -6,
+                                          right: -6,
+                                          child: InkWell(
+                                            onTap: () => setState(
+                                              () => _photos.removeAt(i),
+                                            ),
+                                            child: Container(
+                                              padding: const EdgeInsets.all(4),
+                                              decoration: const BoxDecoration(
+                                                color: AppColors.danger,
+                                                shape: BoxShape.circle,
+                                              ),
+                                              child: const Icon(
+                                                Icons.close,
+                                                size: 14,
+                                                color: Colors.white,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                ],
+                              ),
+                              const SizedBox(height: 12),
+                            ],
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: OutlinedButton.icon(
+                                    onPressed:
+                                        _uploadingPhoto || _photos.length >= 3
+                                            ? null
+                                            : () =>
+                                                _pickPhoto(ImageSource.camera),
+                                    icon: const Icon(
+                                      Icons.camera_alt_outlined,
+                                      size: 18,
+                                    ),
+                                    label: const Text('Chụp ảnh'),
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: OutlinedButton.icon(
+                                    onPressed:
+                                        _uploadingPhoto || _photos.length >= 3
+                                            ? null
+                                            : () =>
+                                                _pickPhoto(ImageSource.gallery),
+                                    icon: const Icon(
+                                      Icons.photo_library_outlined,
+                                      size: 18,
+                                    ),
+                                    label: const Text('Thư viện'),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: _notesCtrl,
+                        maxLength: 2000,
+                        maxLines: 3,
+                        decoration: const InputDecoration(
+                          labelText: 'Ghi chú kết quả thực tế',
+                          hintText:
+                              'VD: Đã đưa toàn bộ người dân tới điểm tránh trú an toàn...',
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
-                OutlinedButton.icon(
-                  onPressed: _uploadingPhoto || _evidenceIds.length >= 3
-                      ? null
-                      : () => _pickPhoto(ImageSource.gallery),
-                  icon: const Icon(Icons.photo_library_outlined),
-                  label: const Text('Thư viện'),
-                ),
-              ],
+              ),
             ),
-            if (_uploadingPhoto) const LinearProgressIndicator(),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _notesCtrl,
-              maxLength: 2000,
-              maxLines: 3,
-              decoration: const InputDecoration(
-                labelText: 'Ghi chú kết quả thực tế',
+            const Divider(height: 1, color: AppColors.borderSubtle),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
+              child: Row(
+                children: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(context),
+                    child: const Text('Quay lại'),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: FilledButton(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: AppColors.success,
+                        foregroundColor: Colors.white,
+                        minimumSize: const Size(0, 48),
+                      ),
+                      onPressed: _uploadingPhoto
+                          ? null
+                          : () => _submit(minimal: !_showDetails),
+                      child: Text(
+                        _showDetails
+                            ? 'Lưu kết quả & Hoàn thành'
+                            : 'Hoàn thành ngay',
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
           ],
-        ],
+        ),
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Quay lại'),
-        ),
-        FilledButton(
-          onPressed: _uploadingPhoto
-              ? null
-              : () => _submit(minimal: !_showDetails),
-          child: Text(_showDetails ? 'Lưu kết quả & Hoàn thành' : 'Hoàn thành ngay'),
-        ),
-      ],
     );
   }
 }

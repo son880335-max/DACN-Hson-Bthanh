@@ -14,7 +14,6 @@ import '../../../core/widgets/auth_guard.dart';
 import '../../../core/widgets/status_chip.dart';
 import '../../auth/screens/a02_citizen_login_screen.dart';
 import '../../auth/screens/a03_citizen_register_screen.dart';
-import 'c02_request_wizard_step1_screen.dart';
 import 'c08_request_detail_waiting_screen.dart';
 import '../../dispatch/dispatch_screen.dart';
 
@@ -247,123 +246,9 @@ class _C07MyRequestsScreenState extends State<C07MyRequestsScreen> {
               onPressed: () => reliefRepository.refresh(),
               child: const Text('Tải lại danh sách'),
             ),
-            // Bottom CTA to create new request
-            Container(
-              padding: const EdgeInsets.all(16),
-              decoration: const BoxDecoration(
-                color: AppColors.surface,
-                border: Border(top: BorderSide(color: AppColors.borderSubtle)),
-              ),
-              child: AppButton(
-                text: 'Tạo yêu cầu cứu trợ',
-                icon: Icons.add,
-                onPressed: _tryCreateNewRequest,
-              ),
-            ),
           ],
         ),
       ),
-    );
-  }
-
-  Future<void> _tryCreateNewRequest() async {
-    if (!await ensureCitizenSignedIn(
-      context,
-      reason: 'Đăng nhập để gửi yêu cầu cứu trợ mới.',
-    )) {
-      return;
-    }
-    if (!mounted) return;
-    if (reliefRepository.operations.any((o) => o['kind'] != 'evidence')) {
-      showFailure(
-        context,
-        'Còn thao tác chờ xác nhận. Hãy xem trạng thái gửi trước.',
-      );
-      return;
-    }
-    final activeReq = _allRequests.firstWhere(
-      (req) =>
-          req['status'] == RequestStatus.waiting ||
-          req['status'] == RequestStatus.assigned,
-      orElse: () => <String, dynamic>{},
-    );
-
-    if (activeReq.isNotEmpty) {
-      showDialog(
-        context: context,
-        builder: (dialogCtx) => AlertDialog(
-          backgroundColor: AppColors.surface,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(16),
-          ),
-          title: Row(
-            children: [
-              const Icon(
-                Icons.warning_amber_rounded,
-                color: AppColors.warning,
-                size: 28,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  'Không thể tạo thêm yêu cầu',
-                  style: AppTypography.cardTitle,
-                ),
-              ),
-            ],
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Bạn đang có yêu cầu cứu trợ [${activeReq['id']}] chưa hoàn tất (${activeReq['status'] == RequestStatus.waiting ? 'Đang chờ tiếp nhận' : 'Đang xử lý'}).',
-                style: AppTypography.bodyMedium.copyWith(
-                  color: AppColors.primaryDark,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                'Mỗi tài khoản có một yêu cầu đang mở. Bạn có thể gửi mới sau khi yêu cầu hiện tại hoàn thành hoặc được xác nhận hủy. Khi chưa có đội tiếp nhận, bạn có thể sửa nội dung đã gửi.',
-                style: AppTypography.secondary,
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogCtx).pop(),
-              child: const Text('Đóng'),
-            ),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.primary,
-                foregroundColor: Colors.white,
-              ),
-              onPressed: () {
-                Navigator.of(dialogCtx).pop();
-                Navigator.of(context).push(
-                  MaterialPageRoute(
-                    builder: (_) => C08RequestDetailWaitingScreen(
-                      requestId: activeReq['id'] as String,
-                      initialStatus: activeReq['status'] as ReliefStatus,
-                      title: activeReq['title'] as String?,
-                      address: activeReq['address'] as String?,
-                      people: activeReq['people'] as int?,
-                      urgency: activeReq['urgency'] as String?,
-                    ),
-                  ),
-                );
-              },
-              child: const Text('Xem yêu cầu hiện tại'),
-            ),
-          ],
-        ),
-      );
-      return;
-    }
-
-    Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => const C02RequestWizardStep1Screen()),
     );
   }
 

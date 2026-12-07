@@ -55,3 +55,26 @@ String requestFieldLabel(String field) =>
       'evidenceIds': 'Ảnh đính kèm',
     }[field] ??
     'Thông tin khác';
+
+String dispatchStatusLabel(String status) => switch (status) {
+  'waiting' => 'Chờ đội tiếp nhận',
+  'accepted' => 'Đã có đội tiếp nhận',
+  'travelling' => 'Đội đang di chuyển đến bạn',
+  'arrived' => 'Đội đã đến hiện trường',
+  'completed' => 'Đã hoàn thành cứu trợ',
+  'cancelled' => 'Đã hủy yêu cầu',
+  'invalid' => 'Yêu cầu không hợp lệ',
+  _ => 'Đang cập nhật',
+};
+
+String dispatchEventLabel(String action) => switch (action) {
+  'dispatch.claim' => 'Đội cứu hộ đã tiếp nhận yêu cầu',
+  'dispatch.assign' => 'Điều phối viên đã phân công đội cứu hộ',
+  'dispatch.progress.travelling' => 'Đội đang di chuyển đến hiện trường',
+  'dispatch.progress.arrived' => 'Đội đã có mặt tại hiện trường',
+  'dispatch.progress' => 'Đội đã cập nhật tiến độ tiếp cận',
+  'dispatch.complete' => 'Đội đã hoàn thành cứu trợ',
+  'dispatch.return' => 'Đội đã trả nhiệm vụ để điều phối đội khác',
+  'dispatch.link' => 'Yêu cầu được gộp với yêu cầu cùng vị trí',
+  _ => 'Cập nhật trạng thái cứu trợ',
+};

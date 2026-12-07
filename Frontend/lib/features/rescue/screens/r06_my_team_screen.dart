@@ -1,6 +1,5 @@
-import 'dart:typed_data';
-
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../../../core/data/api_client.dart';
@@ -10,6 +9,7 @@ import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../core/widgets/app_button.dart';
 import '../../../core/widgets/app_header.dart';
+import '../../../core/widgets/permission_helper.dart';
 import '../../../core/widgets/sign_out.dart';
 import '../../../core/widgets/support_contact.dart';
 import '../../../core/widgets/sync_status.dart';
@@ -156,7 +156,29 @@ class _R06MyTeamScreenState extends State<R06MyTeamScreen> {
       return;
     }
     final picker = ImagePicker();
-    final file = await picker.pickImage(source: ImageSource.gallery);
+    XFile? file;
+    try {
+      file = await picker.pickImage(source: ImageSource.gallery);
+    } on PlatformException catch (e) {
+      if (!mounted) return;
+      final code = e.code.toLowerCase();
+      if (code.contains('denied') || code.contains('permission')) {
+        await PermissionHelper.showOpenSettingsDialog(
+          context,
+          title: 'Cần quyền truy cập ảnh',
+          message:
+              'Ứng dụng cần quyền đọc ảnh để chọn giấy tờ xác minh đội cứu hộ. Hãy mở Cài đặt để cấp quyền.',
+        );
+      } else {
+        showFailure(context, 'Không mở được thư viện ảnh. Hãy thử lại.');
+      }
+      return;
+    } catch (_) {
+      if (mounted) {
+        showFailure(context, 'Không mở được thư viện ảnh. Hãy thử lại.');
+      }
+      return;
+    }
     if (file == null || !mounted) return;
 
     final titleCtrl = TextEditingController(text: 'Giấy tờ xác minh đội');

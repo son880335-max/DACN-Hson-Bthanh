@@ -6,6 +6,7 @@ import { recordAccessAudit } from '../common/audit.js';
 import { Database } from '../common/database.js';
 import { ApiError } from '../common/errors.js';
 import { Operations } from '../common/operations.js';
+import { PushService } from '../common/push.service.js';
 import { BoundedRateMap } from '../common/rate-limit-map.js';
 import { getRescueOfflineBundle, reportOfflineConflict } from './offline-conflicts.js';
 
@@ -62,7 +63,7 @@ const projection = `
  LEFT JOIN rescue_outcomes ro ON ro.request_id=coalesce(p.id,r.id)
  LEFT JOIN accounts ot ON ot.id=ro.rescuer_id`;
 
-export function dispatchController(db: Database, auth: AuthService, operations: Operations) {
+export function dispatchController(db: Database, auth: AuthService, operations: Operations, push?: PushService) {
   const locationQueryLimits = new BoundedRateMap();
   @Controller('api/v1/dispatch')
   class DispatchController {
@@ -222,7 +223,8 @@ export function dispatchController(db: Database, auth: AuthService, operations: 
         requireAdmin(actor,'requests:review');
       } else requireRole(actor,'rescue');
       if(cmd.action==='link' && cmd.primaryId===requestId) throw new ApiError(422,'SELF_LINK','Chọn một yêu cầu chính khác.');
-      return operations.run(actor,payload.operationId,'dispatch:'+requestId,payload,async sql=>{
+      const pendingPushes: Array<{ accountId: string; title: string; body: string; kind: string }> = [];
+      const result = await operations.run(actor,payload.operationId,'dispatch:'+requestId,payload,async sql=>{
         const ids=cmd.action==='link'?[requestId,cmd.primaryId]:[requestId];
         const locked=await sql.query('SELECT * FROM relief_requests WHERE id=ANY($1::uuid[]) ORDER BY id FOR UPDATE',[ids]);
         const row=locked.rows.find(r=>r.id===requestId);
@@ -323,17 +325,55 @@ export function dispatchController(db: Database, auth: AuthService, operations: 
           details={teamId,teamName:team.display_name,...(cmd.action==='assign'?{reason:cmd.reason}:{}),
             ...(assignment?{previousTeamId:assignment.rescuer_id}:{})};
           if (cmd.action === 'assign') {
+            const assignMsg = `Bạn vừa được điều phối nhận nhiệm vụ cứu trợ mới. Lý do: ${cmd.reason}`;
             await sql.query(
               'INSERT INTO notices(account_id,request_id,kind,message) VALUES($1,$2,$3,$4)',
-              [teamId, requestId, 'task.assigned', `Bạn vừa được điều phối nhận nhiệm vụ cứu trợ mới. Lý do: ${cmd.reason}`],
+              [teamId, requestId, 'task.assigned', assignMsg],
             );
+            pendingPushes.push({
+              accountId: teamId,
+              title: 'Nhiệm vụ cứu trợ mới',
+              body: assignMsg,
+              kind: 'task.assigned',
+            });
             if (assignment && assignment.rescuer_id !== teamId) {
+              const transferMsg = `Nhiệm vụ bạn đang giữ đã được chuyển sang đội khác. Lý do: ${cmd.reason}`;
               await sql.query(
                 'INSERT INTO notices(account_id,request_id,kind,message) VALUES($1,$2,$3,$4)',
-                [assignment.rescuer_id, requestId, 'task.transferred', `Nhiệm vụ bạn đang giữ đã được chuyển sang đội khác. Lý do: ${cmd.reason}`],
+                [assignment.rescuer_id, requestId, 'task.transferred', transferMsg],
               );
+              pendingPushes.push({
+                accountId: assignment.rescuer_id,
+                title: 'Nhiệm vụ đã được điều chuyển',
+                body: transferMsg,
+                kind: 'task.transferred',
+              });
             }
           }
+        }
+        if (cmd.action === 'claim' || cmd.action === 'assign') {
+          pendingPushes.push({
+            accountId: row.owner_id,
+            title: 'Đã có đội cứu hộ tiếp nhận',
+            body: `Đội ${teamName ?? 'cứu hộ'} đã tiếp nhận yêu cầu của bạn.`,
+            kind: 'dispatch.accepted',
+          });
+        } else if (cmd.action === 'progress') {
+          pendingPushes.push({
+            accountId: row.owner_id,
+            title: progress === 'arrived' ? 'Đội cứu hộ đã đến hiện trường' : 'Đội cứu hộ đang di chuyển',
+            body: progress === 'arrived'
+              ? `Đội ${teamName ?? 'cứu hộ'} đã có mặt tại vị trí yêu cầu của bạn.`
+              : `Đội ${teamName ?? 'cứu hộ'} đang di chuyển đến hỗ trợ bạn.`,
+            kind: `dispatch.${progress}`,
+          });
+        } else if (cmd.action === 'complete') {
+          pendingPushes.push({
+            accountId: row.owner_id,
+            title: 'Đã hoàn thành hỗ trợ cứu trợ',
+            body: `Đội ${teamName ?? 'cứu hộ'} đã hoàn thành nhiệm vụ. Hãy xác nhận đã nhận hỗ trợ trong ứng dụng.`,
+            kind: 'dispatch.completed',
+          });
         }
         const revision=(await sql.query(`UPDATE relief_requests SET stage=$2,revision=revision+1,
           updated_at=clock_timestamp() WHERE id=$1 RETURNING revision`,[requestId,stage])).rows[0].revision;
@@ -341,6 +381,15 @@ export function dispatchController(db: Database, auth: AuthService, operations: 
           [requestId,actor.id,'dispatch.'+event,revision,details]);
         return {id:requestId,revision,status:stage==='accepted'?progress:stage,teamName};
       });
+      for (const item of pendingPushes) {
+        void push?.notifyAccount(item.accountId, {
+          title: item.title,
+          body: item.body,
+          kind: item.kind,
+          requestId,
+        });
+      }
+      return result;
     }
   }
   return DispatchController;

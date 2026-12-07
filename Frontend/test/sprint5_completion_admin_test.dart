@@ -347,7 +347,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.byType(SwitchListTile), findsNWidgets(4));
+    expect(find.byType(SwitchListTile), findsNWidgets(3));
     await tester.tap(find.byType(SwitchListTile).at(1));
     await tester.pumpAndSettle();
 

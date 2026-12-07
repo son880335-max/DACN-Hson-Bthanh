@@ -1,7 +1,6 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -55,32 +54,11 @@ void main() {
 
     expect(find.textContaining('CUUTRO 2468 KC 1 CUU HO | Thon Nam Hai, Chuong My'), findsOneWidget);
     expect(find.textContaining('mô phỏng'), findsNothing);
+    expect(find.text('Hướng dẫn gửi SMS khi mất Internet'), findsNothing);
+    expect(find.text('Sao chép cú pháp SMS'), findsNothing);
+    expect(find.text('Mô tả sơ qua về tình trạng'), findsOneWidget);
+    expect(find.text('Cứu hộ / Sơ tán (CUU HO)'), findsOneWidget);
     expect(find.widgetWithText(AppButton, 'Mở ứng dụng SMS để gửi'), findsOneWidget);
-
-    String? copiedText;
-    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-      SystemChannels.platform,
-      (call) async {
-        if (call.method == 'Clipboard.setData') {
-          copiedText = (call.arguments as Map?)?['text']?.toString();
-        }
-        return null;
-      },
-    );
-    addTearDown(
-      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-        SystemChannels.platform,
-        null,
-      ),
-    );
-
-    final copyBtn = find.widgetWithText(AppButton, 'Sao chép cú pháp SMS');
-    await tester.ensureVisible(copyBtn);
-    await tester.tap(copyBtn);
-    await tester.pumpAndSettle();
-
-    expect(copiedText, 'CUUTRO 2468 KC 1 CUU HO | Thon Nam Hai, Chuong My');
-    expect(find.text('Đã sao chép cú pháp SMS cứu trợ.'), findsOneWidget);
   });
 
   testWidgets('C15SmsRequestScreen defaults to no PIN when requirePin=false and C20 removes SMS & PIN items', (tester) async {

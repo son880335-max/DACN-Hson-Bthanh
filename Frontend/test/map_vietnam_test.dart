@@ -22,8 +22,8 @@ void main() {
     final file = File('assets/geojson/vietnam_sovereignty.geojson');
     expect(file.existsSync(), isTrue);
     final raw = file.readAsStringSync();
-    expect(raw, contains('Quần đảo Hoàng Sa\\n(TP. Đà Nẵng, Việt Nam)'));
-    expect(raw, contains('Quần đảo Trường Sa\\n(Tỉnh Khánh Hòa, Việt Nam)'));
+    expect(raw, contains('Quần đảo Hoàng Sa\\n(Việt Nam)'));
+    expect(raw, contains('Quần đảo Trường Sa\\n(Việt Nam)'));
     expect(raw, contains('Biển Đông'));
     expect(raw, contains('Đảo Trường Sa'));
     expect(raw, contains('Đảo Phú Lâm'));

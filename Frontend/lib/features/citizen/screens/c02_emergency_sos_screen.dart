@@ -12,6 +12,7 @@ import '../../../core/widgets/app_header.dart';
 import '../../../core/widgets/auth_guard.dart';
 import '../../../core/widgets/evidence_preview.dart';
 import '../../../core/widgets/location_picker.dart';
+import '../../../core/widgets/permission_helper.dart';
 import '../../../core/widgets/sync_status.dart';
 import 'c08_request_detail_waiting_screen.dart';
 
@@ -49,7 +50,7 @@ class _C02EmergencySosScreenState extends State<C02EmergencySosScreen> {
 
   final Set<String> _selectedNeeds = {'Cứu hộ', 'Sơ tán'};
   final Set<String> _selectedSituations = {};
-  final _landmarkController = TextEditingController();
+  final _addressController = TextEditingController();
   final _noteController = TextEditingController();
   final _picker = ImagePicker();
 
@@ -99,7 +100,7 @@ class _C02EmergencySosScreenState extends State<C02EmergencySosScreen> {
 
   @override
   void dispose() {
-    _landmarkController.dispose();
+    _addressController.dispose();
     _noteController.dispose();
     super.dispose();
   }
@@ -128,16 +129,28 @@ class _C02EmergencySosScreenState extends State<C02EmergencySosScreen> {
       _gpsMessage = 'Đang lấy tọa độ GPS...';
     });
     try {
-      if (!await Geolocator.isLocationServiceEnabled()) {
-        throw 'Định vị đang tắt. Hãy bật GPS hoặc chọn trên bản đồ.';
-      }
-      var permission = await Geolocator.checkPermission();
-      if (permission == LocationPermission.denied) {
-        permission = await Geolocator.requestPermission();
-      }
-      if (permission == LocationPermission.denied ||
-          permission == LocationPermission.deniedForever) {
-        throw 'Chưa có quyền vị trí. Hãy chọn vị trí trên bản đồ.';
+      final outcome = await PermissionHelper.ensureLocationPermission(
+        context,
+        rationale:
+            'Ứng dụng cần vị trí GPS để gửi chính xác tọa độ cầu cứu khẩn cấp cho đội cứu hộ.',
+        interactive: !silentError,
+      );
+      if (outcome != PermissionOutcome.granted) {
+        if (!mounted) return;
+        setState(() {
+          if (_latitude == null || _longitude == null) {
+            _gpsMessage = outcome == PermissionOutcome.serviceDisabled
+                ? 'Định vị đang tắt. Hãy bật GPS hoặc chọn vị trí trên bản đồ.'
+                : 'Chưa có quyền vị trí. Hãy chọn vị trí trên bản đồ hoặc thử lại.';
+          }
+        });
+        if (!silentError && outcome == PermissionOutcome.denied) {
+          showFailure(
+            context,
+            'Chưa có quyền vị trí. Bạn có thể chọn vị trí trên bản đồ hoặc thử lại.',
+          );
+        }
+        return;
       }
       final pos = await Geolocator.getCurrentPosition(
         locationSettings: const LocationSettings(
@@ -185,10 +198,13 @@ class _C02EmergencySosScreenState extends State<C02EmergencySosScreen> {
       _locationConfirmedAt = DateTime.now().toUtc().toIso8601String();
       if (picked.label != null && picked.label!.trim().isNotEmpty) {
         _pickedAddress = picked.label!.trim();
+        if (_addressController.text.trim().isEmpty) {
+          _addressController.text = _pickedAddress!;
+        }
         _gpsMessage = picked.label!.trim();
       } else {
         _gpsMessage =
-            'Đã ghim trên bản đồ: ${picked.latitude.toStringAsFixed(5)}, ${picked.longitude.toStringAsFixed(5)}';
+            'Đã ghim vị trí: ${picked.latitude.toStringAsFixed(5)}, ${picked.longitude.toStringAsFixed(5)}';
       }
     });
   }
@@ -223,6 +239,21 @@ class _C02EmergencySosScreenState extends State<C02EmergencySosScreen> {
       return;
     }
     if (!mounted) return;
+    final cameraOutcome = await PermissionHelper.ensureCameraPermission(
+      context,
+      rationale:
+          'Ứng dụng cần quyền máy ảnh để chụp ảnh hiện trường gửi kèm yêu cầu cứu hộ khẩn cấp.',
+    );
+    if (!mounted) return;
+    if (cameraOutcome != PermissionOutcome.granted) {
+      if (cameraOutcome == PermissionOutcome.denied) {
+        showFailure(
+          context,
+          'Chưa cấp quyền máy ảnh. Bạn vẫn có thể gửi báo cáo khẩn cấp không cần ảnh.',
+        );
+      }
+      return;
+    }
     setState(() => _capturingPhoto = true);
     try {
       final file = await _picker.pickImage(
@@ -278,8 +309,12 @@ class _C02EmergencySosScreenState extends State<C02EmergencySosScreen> {
     }
     if (!mounted) return;
 
+    final manualAddress = _addressController.text.trim();
     if (_latitude == null || _longitude == null) {
-      showFailure(context, 'Hãy chọn vị trí trên bản đồ hoặc lấy GPS trước khi gửi.');
+      showFailure(
+        context,
+        'Hãy bấm "Định vị vị trí hiện tại" hoặc chọn "Ghim vị trí trên bản đồ" để đội cứu hộ biết tọa độ của bạn.',
+      );
       return;
     }
     if (_selectedNeeds.isEmpty) {
@@ -287,13 +322,14 @@ class _C02EmergencySosScreenState extends State<C02EmergencySosScreen> {
       return;
     }
 
-    final landmark = _landmarkController.text.trim();
     final fallbackGpsAddress =
         'Vị trí GPS (${_latitude!.toStringAsFixed(5)}, ${_longitude!.toStringAsFixed(5)})';
-    final resolvedAddress =
-        (_pickedAddress != null && _pickedAddress!.trim().isNotEmpty)
+    final resolvedAddress = manualAddress.isNotEmpty
+        ? manualAddress
+        : (_pickedAddress != null && _pickedAddress!.trim().isNotEmpty)
         ? _pickedAddress!.trim()
         : fallbackGpsAddress;
+    final landmark = manualAddress;
 
     final draft = RequestDraft(
       values: {
@@ -452,34 +488,47 @@ class _C02EmergencySosScreenState extends State<C02EmergencySosScreen> {
                           ),
                         ),
                         const SizedBox(height: 10),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: OutlinedButton.icon(
-                                onPressed: _locating ? null : () => _locateGps(silentError: false),
-                                icon: const Icon(Icons.my_location, size: 18),
-                                label: const Text('Lấy GPS'),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: OutlinedButton.icon(
-                                onPressed: _pinOnMap,
-                                icon: const Icon(Icons.pin_drop_outlined, size: 18),
-                                label: const Text('Bản đồ'),
-                              ),
-                            ),
-                          ],
+                        FilledButton.tonalIcon(
+                          onPressed: _locating
+                              ? null
+                              : () => _locateGps(silentError: false),
+                          icon: const Icon(Icons.my_location, size: 18),
+                          label: Text(
+                            _locating
+                                ? 'Đang định vị...'
+                                : 'Định vị vị trí hiện tại',
+                          ),
+                          style: FilledButton.styleFrom(
+                            backgroundColor: AppColors.primaryContainer,
+                            foregroundColor: AppColors.primaryDark,
+                            minimumSize: const Size.fromHeight(44),
+                          ),
                         ),
                         const SizedBox(height: 10),
                         TextField(
-                          controller: _landmarkController,
+                          controller: _addressController,
                           maxLength: 300,
                           decoration: const InputDecoration(
-                            labelText: 'Điểm dễ nhận biết',
-                            hintText: 'VD: Nhà mái tôn xanh, gần cầu...',
+                            labelText: 'Địa chỉ / điểm dễ nhận biết',
+                            hintText: 'VD: Thôn 3, nhà mái tôn xanh gần cầu...',
                             counterText: '',
                             isDense: true,
+                          ),
+                        ),
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: TextButton.icon(
+                            onPressed: _pinOnMap,
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              foregroundColor: AppColors.primary,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 2,
+                              ),
+                            ),
+                            icon: const Icon(Icons.pin_drop_outlined, size: 16),
+                            label: const Text('Hoặc ghim vị trí trên bản đồ'),
                           ),
                         ),
                       ],

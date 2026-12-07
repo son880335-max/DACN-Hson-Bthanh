@@ -11,7 +11,6 @@ import '../../../core/widgets/auth_guard.dart';
 import '../../../core/widgets/personal_data_rights_section.dart';
 import '../../../core/widgets/sign_out.dart';
 import '../../../core/widgets/support_contact.dart';
-import '../../auth/screens/a01_role_selection_screen.dart';
 import '../../auth/screens/a02_citizen_login_screen.dart';
 import '../../auth/screens/a03_citizen_register_screen.dart';
 import '../../auth/screens/a06_change_password_screen.dart';
@@ -253,13 +252,14 @@ class _C20ProfileScreenState extends State<C20ProfileScreen> {
                       ),
                       const SizedBox(height: 16),
                       AppButton(
-                        text: 'Đăng nhập Người dân',
+                        text: 'Đăng nhập',
                         icon: Icons.login,
                         onPressed: () {
                           Navigator.of(context).push<bool>(
                             MaterialPageRoute(
                               builder: (_) => const A02CitizenLoginScreen(
                                 returnResultOnSuccess: true,
+                                allowRoleSwitch: true,
                               ),
                             ),
                           );
@@ -267,7 +267,7 @@ class _C20ProfileScreenState extends State<C20ProfileScreen> {
                       ),
                       const SizedBox(height: 10),
                       AppButton(
-                        text: 'Đăng ký tài khoản Người dân',
+                        text: 'Đăng ký',
                         variant: AppButtonVariant.secondary,
                         icon: Icons.person_add_outlined,
                         onPressed: () async {
@@ -293,42 +293,6 @@ class _C20ProfileScreenState extends State<C20ProfileScreen> {
                             );
                           }
                         },
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 14),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: AppColors.surface,
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: AppColors.borderSubtle),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Text(
-                        'Dành cho lực lượng cứu hộ & điều phối',
-                        style: AppTypography.bodyMedium,
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        'Đội cứu hộ và Quản trị viên sử dụng tài khoản được cấp hoặc đã đăng ký.',
-                        style: AppTypography.secondary.copyWith(fontSize: 12),
-                      ),
-                      const SizedBox(height: 10),
-                      OutlinedButton.icon(
-                        onPressed: () {
-                          Navigator.of(context).push(
-                            MaterialPageRoute(
-                              builder: (_) => const A01RoleSelectionScreen(),
-                            ),
-                          );
-                        },
-                        icon: const Icon(Icons.directions_boat_outlined),
-                        label: const Text('Cổng Đội cứu hộ / Quản trị viên'),
                       ),
                     ],
                   ),
@@ -455,22 +419,6 @@ class _C20ProfileScreenState extends State<C20ProfileScreen> {
                       onChanged: _savingPrefs
                           ? null
                           : (val) => _updatePref(needsInfoAlerts: val),
-                    ),
-                    const Divider(height: 1, color: AppColors.borderSubtle),
-                    SwitchListTile(
-                      title: Text(
-                        'Thay đổi quan trọng về nhiệm vụ',
-                        style: AppTypography.bodyMedium,
-                      ),
-                      subtitle: Text(
-                        'Thông báo khi nhiệm vụ được điều phối hoặc chuyển đội',
-                        style: AppTypography.secondary,
-                      ),
-                      value: _taskChanges,
-                      activeThumbColor: AppColors.primary,
-                      onChanged: _savingPrefs
-                          ? null
-                          : (val) => _updatePref(taskChanges: val),
                     ),
                     const Divider(height: 1, color: AppColors.borderSubtle),
                     SwitchListTile(

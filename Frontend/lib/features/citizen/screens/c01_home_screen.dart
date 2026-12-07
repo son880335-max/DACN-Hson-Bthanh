@@ -8,7 +8,6 @@ import '../../../core/widgets/app_button.dart';
 import '../../../core/widgets/app_header.dart';
 import '../../../core/widgets/auth_guard.dart';
 import '../../../core/widgets/notices_dialog.dart';
-import '../../../core/widgets/status_chip.dart';
 import '../../../core/widgets/sync_status.dart';
 import '../../auth/screens/a02_citizen_login_screen.dart';
 import 'c02_emergency_sos_screen.dart';
@@ -24,6 +23,11 @@ class C01HomeScreen extends StatelessWidget {
     listenable: reliefRepository,
     builder: (context, _) => _page(context),
   );
+
+  Future<void> _onRefresh() async {
+    if (!reliefRepository.signedIn) return;
+    await reliefRepository.refresh();
+  }
 
   Widget _page(BuildContext context) {
     final unreadCount = reliefRepository.notices
@@ -46,6 +50,7 @@ class C01HomeScreen extends StatelessWidget {
                   MaterialPageRoute(
                     builder: (_) => const A02CitizenLoginScreen(
                       returnResultOnSuccess: true,
+                      allowRoleSwitch: true,
                     ),
                   ),
                 );
@@ -97,362 +102,276 @@ class C01HomeScreen extends StatelessWidget {
           ),
         ],
       ),
-      body: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 440),
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                // Header chào gọn gàng
-                Container(
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: AppColors.surface,
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: AppColors.borderSubtle),
-                  ),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              signedIn
-                                  ? 'Xin chào, ${displayName.isEmpty ? 'Người dân' : displayName}'
-                                  : 'Hỗ trợ cứu nạn & nhu yếu phẩm',
-                              style: AppTypography.cardTitle,
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              signedIn
-                                  ? 'Bạn có thể gửi báo cáo khẩn cấp hoặc theo dõi tiến độ cứu trợ bên dưới.'
-                                  : 'Gửi yêu cầu cứu hộ nhanh và theo dõi lực lượng hỗ trợ quanh khu vực.',
-                              style: AppTypography.secondary,
-                            ),
-                          ],
+      body: RefreshIndicator(
+        onRefresh: _onRefresh,
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 440),
+            child: SingleChildScrollView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 20),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (signedIn) ...[
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 18,
+                        vertical: 14,
+                      ),
+                      decoration: BoxDecoration(
+                        gradient: const LinearGradient(
+                          colors: [AppColors.primary, AppColors.primaryDark],
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                        ),
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: Text(
+                        'Xin chào, ${displayName.isEmpty ? 'Người dân' : displayName}',
+                        style: AppTypography.cardTitle.copyWith(
+                          color: Colors.white,
                         ),
                       ),
-                      const SizedBox(width: 12),
-                      Container(
-                        width: 44,
-                        height: 44,
-                        decoration: BoxDecoration(
-                          color: AppColors.primaryContainer,
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: const Icon(
-                          Icons.shield_outlined,
-                          color: AppColors.primary,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-
-                const SizedBox(height: 18),
-
-                // 1) Nút Báo cáo khẩn cấp (SOS)
-                AppButton(
-                  text: 'Báo cáo khẩn cấp (SOS)',
-                  icon: Icons.sos,
-                  type: AppButtonType.dangerSolid,
-                  minHeight: 58,
-                  onPressed: () => _handleCreateRequest(
-                    context,
-                    emergency: true,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  'Dùng khi gặp nguy hiểm cần cứu hộ ngay.',
-                  style: AppTypography.secondary.copyWith(
-                    fontSize: 13,
-                    color: const Color(0xFF991B1B),
-                  ),
-                ),
-
-                const SizedBox(height: 16),
-
-                // 2) Nút Gửi yêu cầu hỗ trợ
-                AppButton(
-                  text: 'Gửi yêu cầu hỗ trợ',
-                  icon: Icons.volunteer_activism_outlined,
-                  onPressed: () => _handleCreateRequest(
-                    context,
-                    emergency: false,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  'Cần lương thực, nước sạch, thuốc men hoặc hỗ trợ di dời.',
-                  style: AppTypography.secondary.copyWith(fontSize: 13),
-                ),
-
-                const SizedBox(height: 12),
-
-                // 3) Lối tắt SMS gọn 1 dòng bên dưới
-                Center(
-                  child: TextButton.icon(
-                    onPressed: () {
-                      Navigator.of(context).push(
-                        MaterialPageRoute(
-                          builder: (_) => const C15SmsRequestScreen(),
-                        ),
-                      );
-                    },
-                    icon: const Icon(Icons.sms_outlined, size: 18),
-                    label: const Text('Mất mạng? Gửi tin nhắn SMS cứu trợ'),
-                    style: TextButton.styleFrom(
-                      foregroundColor: AppColors.primaryDark,
-                      minimumSize: const Size(48, 44),
                     ),
-                  ),
-                ),
+                    const SizedBox(height: 14),
+                  ],
 
-                const SizedBox(height: 12),
-
-                const SyncStatus(),
-
-                // Yêu cầu đang xử lý
-                if (reliefRepository.active != null)
+                  // 1) Khối Báo cáo khẩn cấp (SOS) nổi bật
                   Container(
-                    padding: const EdgeInsets.all(16),
+                    padding: const EdgeInsets.all(14),
                     decoration: BoxDecoration(
-                      color: AppColors.surface,
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: AppColors.border),
+                      color: const Color(0xFFFFF5F5),
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(
+                        color: const Color(0xFFFCA5A5),
+                        width: 1.2,
+                      ),
                     ),
                     child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Wrap(
-                                    crossAxisAlignment:
-                                        WrapCrossAlignment.center,
-                                    spacing: 8,
-                                    children: [
-                                      Text(
-                                        'Yêu cầu #${shortRequestId(reliefRepository.active?['id'] ?? '')}',
-                                        style: AppTypography.cardTitle,
-                                      ),
-                                      if (reliefRepository.active?['isEmergency'] ==
-                                              true ||
-                                          reliefRepository
-                                                  .active?['data']?['isEmergency'] ==
-                                              true)
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 8,
-                                            vertical: 2,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color: const Color(0xFFDC2626),
-                                            borderRadius: BorderRadius.circular(
-                                              4,
-                                            ),
-                                          ),
-                                          child: const Text(
-                                            'SOS KHẨN CẤP',
-                                            style: TextStyle(
-                                              color: Colors.white,
-                                              fontSize: 11,
-                                              fontWeight: FontWeight.bold,
-                                            ),
-                                          ),
-                                        ),
-                                      Container(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 6,
-                                          vertical: 2,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: AppColors.surfaceContainerLow,
-                                          borderRadius: BorderRadius.circular(
-                                            4,
-                                          ),
-                                        ),
-                                        child: Text(
-                                          formatTimestamp(
-                                            reliefRepository
-                                                .active?['createdAt'],
-                                          ),
-                                          style: AppTypography.secondary
-                                              .copyWith(fontSize: 13),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 4),
-                                  Row(
-                                    children: [
-                                      const Icon(
-                                        Icons.location_on,
-                                        size: 16,
-                                        color: AppColors.textMuted,
-                                      ),
-                                      const SizedBox(width: 4),
-                                      Expanded(
-                                        child: Text(
-                                          reliefRepository.active?['address'] ??
-                                              '',
-                                          style: AppTypography.secondary,
-                                          overflow: TextOverflow.ellipsis,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ],
-                              ),
+                            const Icon(
+                              Icons.emergency_share_outlined,
+                              size: 18,
+                              color: AppColors.danger,
                             ),
-                            const SizedBox(width: 8),
-                            StatusChip(
-                              status: stageStatus(
-                                reliefRepository.active?['stage'] ?? 'waiting',
-                              ),
-                            ),
-                          ],
-                        ),
-                        const Divider(
-                          height: 24,
-                          color: AppColors.borderSubtle,
-                        ),
-                        Container(
-                          padding: const EdgeInsets.all(12),
-                          decoration: BoxDecoration(
-                            color: AppColors.canvas,
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(color: AppColors.borderSubtle),
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                'Nội dung yêu cầu:',
-                                style: AppTypography.bodyMedium,
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                '${reliefRepository.active?['people']} người cần hỗ trợ: ${(reliefRepository.active?['types'] as List? ?? []).join(', ')}',
-                                style: AppTypography.body,
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                        Row(
-                          children: [
+                            const SizedBox(width: 6),
                             Expanded(
                               child: Text(
-                                'Đang chờ đội cứu hộ tiếp nhận',
-                                style: AppTypography.secondary.copyWith(
-                                  fontSize: 14,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            TextButton(
-                              onPressed: () {
-                                Navigator.of(context).push(
-                                  MaterialPageRoute(
-                                    builder: (_) =>
-                                        C08RequestDetailWaitingScreen(
-                                          requestId:
-                                              reliefRepository.active!['id'],
-                                        ),
-                                  ),
-                                );
-                              },
-                              style: TextButton.styleFrom(
-                                minimumSize: const Size(48, 48),
-                              ),
-                              child: Text(
-                                'Xem chi tiết',
+                                'Tình huống nguy hiểm',
                                 style: AppTypography.secondaryMedium.copyWith(
-                                  color: AppColors.primary,
+                                  fontSize: 14,
+                                  color: AppColors.danger,
+                                ),
+                              ),
+                            ),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 3,
+                              ),
+                              decoration: BoxDecoration(
+                                color: AppColors.dangerContainer,
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                'Ưu tiên nhanh',
+                                style: AppTypography.secondaryMedium.copyWith(
+                                  fontSize: 12,
+                                  color: AppColors.danger,
                                 ),
                               ),
                             ),
                           ],
+                        ),
+                        const SizedBox(height: 10),
+                        AppButton(
+                          text: 'Báo cáo khẩn cấp (SOS)',
+                          icon: Icons.sos,
+                          type: AppButtonType.dangerSolid,
+                          minHeight: 56,
+                          onPressed: () => _handleCreateRequest(
+                            context,
+                            emergency: true,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          'Dùng khi gặp nguy hiểm cần cứu hộ ngay.',
+                          style: AppTypography.secondary.copyWith(
+                            fontSize: 13,
+                            color: const Color(0xFF991B1B),
+                          ),
                         ),
                       ],
                     ),
                   ),
 
-                const SizedBox(height: 14),
+                  const SizedBox(height: 12),
 
-                // Bản nháp đã lưu
-                if (reliefRepository.draft != null)
+                  // 2) Khối Gửi yêu cầu hỗ trợ thường
                   Container(
                     padding: const EdgeInsets.all(14),
                     decoration: BoxDecoration(
                       color: AppColors.surface,
-                      borderRadius: BorderRadius.circular(12),
+                      borderRadius: BorderRadius.circular(16),
                       border: Border.all(color: AppColors.borderSubtle),
                     ),
-                    child: Row(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        Container(
-                          width: 40,
-                          height: 40,
-                          decoration: BoxDecoration(
-                            color: AppColors.surfaceContainerLow,
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: const Icon(
-                            Icons.edit_note,
-                            color: AppColors.textSecondary,
+                        AppButton(
+                          text: 'Gửi yêu cầu hỗ trợ',
+                          icon: Icons.volunteer_activism_outlined,
+                          minHeight: 52,
+                          onPressed: () => _handleCreateRequest(
+                            context,
+                            emergency: false,
                           ),
                         ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                'Bản nháp chưa gửi',
-                                style: AppTypography.cardTitle.copyWith(
-                                  fontSize: 17,
-                                ),
-                              ),
-                              Text(
-                                'Đã lưu trên thiết bị',
-                                style: AppTypography.secondary.copyWith(
-                                  fontSize: 14,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        OutlinedButton(
-                          onPressed: () {
-                            Navigator.of(context).push(
-                              MaterialPageRoute(
-                                builder: (_) =>
-                                    const C02RequestWizardStep1Screen(
-                                      isDraft: true,
-                                    ),
-                              ),
-                            );
-                          },
-                          style: OutlinedButton.styleFrom(
-                            minimumSize: const Size(48, 48),
-                            foregroundColor: AppColors.primary,
-                          ),
-                          child: const Text('Tiếp tục'),
+                        const SizedBox(height: 6),
+                        Text(
+                          'Cần lương thực, nước sạch, thuốc men hoặc hỗ trợ di dời.',
+                          style: AppTypography.secondary.copyWith(fontSize: 13),
                         ),
                       ],
                     ),
                   ),
-              ],
+
+                  const SizedBox(height: 12),
+
+                  // 3) Thanh dự phòng khi mất mạng (SMS)
+                  Material(
+                    color: AppColors.primaryContainer,
+                    borderRadius: BorderRadius.circular(14),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(14),
+                      onTap: () {
+                        Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => const C15SmsRequestScreen(),
+                          ),
+                        );
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 12,
+                        ),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: AppColors.primary.withValues(alpha: 0.25),
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            Container(
+                              width: 36,
+                              height: 36,
+                              decoration: BoxDecoration(
+                                color: Colors.white,
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: const Icon(
+                                Icons.sms_outlined,
+                                size: 20,
+                                color: AppColors.primaryDark,
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Text(
+                                'Mất mạng? Gửi tin nhắn SMS cứu trợ',
+                                style: AppTypography.secondaryMedium.copyWith(
+                                  fontSize: 14,
+                                  color: AppColors.primaryDark,
+                                ),
+                              ),
+                            ),
+                            const Icon(
+                              Icons.chevron_right,
+                              color: AppColors.primaryDark,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+
+                  const SizedBox(height: 12),
+
+                  const SyncStatus(),
+
+                  if (reliefRepository.draft != null) ...[
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: AppColors.surface,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: AppColors.borderSubtle),
+                      ),
+                      child: Row(
+                        children: [
+                          Container(
+                            width: 40,
+                            height: 40,
+                            decoration: BoxDecoration(
+                              color: AppColors.surfaceContainerLow,
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            child: const Icon(
+                              Icons.edit_note,
+                              color: AppColors.textSecondary,
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Bản nháp chưa gửi',
+                                  style: AppTypography.cardTitle.copyWith(
+                                    fontSize: 16,
+                                  ),
+                                ),
+                                Text(
+                                  'Đã lưu trên thiết bị',
+                                  style: AppTypography.secondary.copyWith(
+                                    fontSize: 13,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          OutlinedButton(
+                            onPressed: () {
+                              Navigator.of(context).push(
+                                MaterialPageRoute(
+                                  builder: (_) =>
+                                      const C02RequestWizardStep1Screen(
+                                        isDraft: true,
+                                      ),
+                                ),
+                              );
+                            },
+                            style: OutlinedButton.styleFrom(
+                              minimumSize: const Size(48, 44),
+                              foregroundColor: AppColors.primary,
+                            ),
+                            child: const Text('Tiếp tục'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ],
+              ),
             ),
           ),
         ),

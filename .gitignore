@@ -39,6 +39,7 @@ __pycache__/
 .local/
 Frontend/android/build/
 Frontend/android/key.properties
+Frontend/android/app/google-services.json
 *.jks
 *.keystore
 **/.env
@@ -48,6 +49,10 @@ Frontend/android/key.properties
 # Private handoff/reference files are shared separately from the application source.
 /AGENTS.md
 /PROJECT_HANDOFF.md
+/HANDOFF.md
+/PROGRESS.md
+/TEMP_LOG.md
+/Minh_chung/
 /PRODUCT BACKLOG.xlsx
 /docs/
 /tools/

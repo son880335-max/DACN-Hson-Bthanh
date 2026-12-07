@@ -8,6 +8,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'api_client.dart';
+import 'push_notification_service.dart';
 import 'request_draft.dart';
 import 'vault.dart';
 
@@ -166,12 +167,14 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
     }
     await flush();
     await refresh();
+    unawaited(pushNotificationService.syncToken());
   }
 
   Future<void> logout() async {
     _retry?.cancel();
     await _synchronizing;
     await _cacheWork.catchError((Object error) {});
+    await pushNotificationService.unregisterCurrentToken();
     try {
       if (api.token != null) await api.json('DELETE', '/auth/session');
     } on ApiFailure {
@@ -1578,6 +1581,33 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
   Future<void> markNoticeRead(String id) async {
     await api.json('PUT', '/notices/$id/read');
     await refresh();
+  }
+
+  Future<void> markAllNoticesRead() async {
+    final unreadIds = notices
+        .where((n) => n['read'] != true && n['id'] != null)
+        .map((n) => n['id'].toString())
+        .toList();
+    if (unreadIds.isEmpty) return;
+    for (final id in unreadIds) {
+      await api.json('PUT', '/notices/$id/read');
+    }
+    await refresh();
+  }
+
+  Future<void> registerPushToken(
+    String token, {
+    String platform = 'android',
+  }) async {
+    await api.json(
+      'POST',
+      '/auth/push-token',
+      body: {'token': token, 'platform': platform},
+    );
+  }
+
+  Future<void> unregisterPushToken(String token) async {
+    await api.json('DELETE', '/auth/push-token', body: {'token': token});
   }
 
   @override

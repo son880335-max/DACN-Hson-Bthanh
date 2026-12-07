@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 
 import '../../../core/widgets/location_picker.dart';
+import '../../../core/widgets/permission_helper.dart';
 import '../../../core/widgets/vietnam_map_widget.dart';
 import '../../../core/data/relief_repository.dart';
 import '../../../core/data/request_draft.dart';
@@ -88,16 +89,26 @@ class _C03RequestWizardStep2LocationScreenState
     if (_isLocating) return;
     setState(() => _isLocating = true);
     try {
-      if (!await Geolocator.isLocationServiceEnabled()) {
-        throw 'Định vị đang tắt. Bạn có thể ghim điểm trên bản đồ.';
-      }
-      var permission = await Geolocator.checkPermission();
-      if (permission == LocationPermission.denied) {
-        permission = await Geolocator.requestPermission();
-      }
-      if (permission == LocationPermission.denied ||
-          permission == LocationPermission.deniedForever) {
-        throw 'Chưa có quyền vị trí. Bạn có thể ghim điểm trên bản đồ.';
+      final outcome = await PermissionHelper.ensureLocationPermission(
+        context,
+        rationale:
+            'Ứng dụng cần vị trí GPS để xác định chính xác địa điểm cần cứu trợ của bạn.',
+      );
+      if (outcome != PermissionOutcome.granted) {
+        if (mounted) {
+          setState(
+            () => _gpsStatus = outcome == PermissionOutcome.serviceDisabled
+                ? 'Không lấy được GPS. Định vị đang tắt — hãy bật GPS hoặc chạm bản đồ để ghim vị trí.'
+                : 'Không lấy được GPS. Chưa có quyền vị trí — bạn có thể ghim điểm trực tiếp trên bản đồ.',
+          );
+          if (outcome == PermissionOutcome.denied) {
+            showFailure(
+              context,
+              'Chưa có quyền vị trí. Bạn có thể ghim điểm trên bản đồ.',
+            );
+          }
+        }
+        return;
       }
       final position = await Geolocator.getCurrentPosition(
         locationSettings: const LocationSettings(
