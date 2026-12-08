@@ -2,8 +2,8 @@ import 'package:flutter/material.dart';
 
 import '../../../core/data/relief_repository.dart';
 import '../../../core/theme/app_colors.dart';
-import 'r06_my_team_screen.dart';
 import '../../dispatch/dispatch_screen.dart';
+import 'r06_my_team_screen.dart';
 import 'r17_offline_download_screen.dart';
 
 class RescueShellScreen extends StatefulWidget {
@@ -19,9 +19,9 @@ class _RescueShellScreenState extends State<RescueShellScreen> {
   final Set<int> _visited = {};
 
   final List<Widget> _screens = const [
-    DispatchScreen('waiting'),
-    DispatchScreen('assigned'),
     R17OfflineDownloadScreen(embedded: true),
+    DispatchScreen('assigned'),
+    DispatchScreen('history'),
     R06MyTeamScreen(),
   ];
 
@@ -61,6 +61,7 @@ class _RescueShellScreenState extends State<RescueShellScreen> {
             ),
           ),
           child: BottomNavigationBar(
+            type: BottomNavigationBarType.fixed,
             currentIndex: _currentIndex,
             onTap: (index) {
               setState(() {
@@ -80,14 +81,14 @@ class _RescueShellScreenState extends State<RescueShellScreen> {
                 label: 'Đang xử lý',
               ),
               BottomNavigationBarItem(
-                icon: Icon(Icons.download_for_offline_outlined),
-                activeIcon: Icon(Icons.download_for_offline),
-                label: 'Ngoại tuyến',
+                icon: Icon(Icons.history_outlined),
+                activeIcon: Icon(Icons.history),
+                label: 'Đã xử lý',
               ),
               BottomNavigationBarItem(
                 icon: Icon(Icons.group_outlined),
                 activeIcon: Icon(Icons.group),
-                label: 'Đội cứu hộ',
+                label: 'Hồ sơ đội',
               ),
             ],
           ),

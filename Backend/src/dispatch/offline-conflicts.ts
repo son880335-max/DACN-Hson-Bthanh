@@ -4,6 +4,7 @@ import { Actor, requireAdmin, requireRole } from '../auth/auth.service.js';
 import { recordAccessAudit } from '../common/audit.js';
 import { Database } from '../common/database.js';
 import { ApiError } from '../common/errors.js';
+import { provinceShortName, vietnamProvinceBounds, vietnamProvinces, VietnamProvince } from '../common/vietnam-regions.js';
 
 const offlineConflictSchema = z.object({
   taskId: z.string().uuid(),
@@ -18,8 +19,16 @@ const resolveConflictSchema = z.object({
   note: z.string().trim().max(500).optional(),
 });
 
-export async function getRescueOfflineBundle(db: Database, actor: Actor) {
+export async function getRescueOfflineBundle(db: Database, actor: Actor, rawProvince?: string) {
   requireRole(actor, 'rescue');
+  const trimmedProv = (rawProvince ?? '').trim();
+  const province: VietnamProvince | null = trimmedProv
+    ? (vietnamProvinces.includes(trimmedProv as VietnamProvince) ? (trimmedProv as VietnamProvince) : null)
+    : null;
+  if (trimmedProv && !province) {
+    throw new ApiError(422, 'INVALID_PROVINCE', 'Tỉnh/thành phố không hợp lệ.');
+  }
+
   const tasksResult = await db.pool.query(
     `SELECT r.id, r.owner_id, r.revision, r.stage, r.verification, r.data,
        r.is_emergency, r.legal_basis,
@@ -42,54 +51,101 @@ export async function getRescueOfflineBundle(db: Database, actor: Actor) {
     await recordAccessAudit(db, actor, row.id, row.owner_id, 'offline_bundle_download');
   }
 
-  const hazardsResult = await db.pool.query(
-    `SELECT id, title, severity, kind, latitude, longitude, radius_metres, description, updated_at
-     FROM flood_hazards
-     WHERE active = true
-     ORDER BY updated_at DESC
-     LIMIT 200`,
-  );
+  const hazardsResult = province
+    ? await db.pool.query(
+        `SELECT id, title, severity, kind, province, latitude, longitude, radius_metres, description, evidence_ids, updated_at
+         FROM flood_hazards
+         WHERE active = true AND (province = '' OR province = $1)
+         ORDER BY updated_at DESC
+         LIMIT 200`,
+        [province],
+      )
+    : await db.pool.query(
+        `SELECT id, title, severity, kind, province, latitude, longitude, radius_metres, description, evidence_ids, updated_at
+         FROM flood_hazards
+         WHERE active = true
+         ORDER BY updated_at DESC
+         LIMIT 200`,
+      );
+
+  let availableRows: any[] = [];
+  if (province) {
+    const b = vietnamProvinceBounds[province];
+    const shortName = provinceShortName(province);
+    const availableResult = await db.pool.query(
+      `SELECT r.id, r.owner_id, r.revision, r.stage, r.verification, r.data,
+         r.is_emergency, r.legal_basis,
+         r.latitude, r.longitude, r.created_at, r.updated_at,
+         owner.display_name AS owner_name, owner.phone
+       FROM relief_requests r
+       JOIN accounts owner ON owner.id = r.owner_id
+       LEFT JOIN assignments a ON a.request_id = r.id AND a.ended_at IS NULL
+       WHERE r.stage = 'waiting'
+         AND (r.verification = 'valid' OR (r.is_emergency AND r.verification <> 'invalid'))
+         AND r.primary_request_id IS NULL
+         AND a.rescuer_id IS NULL
+         AND (
+           (r.latitude BETWEEN $1 AND $2 AND r.longitude BETWEEN $3 AND $4)
+           OR strpos(lower(coalesce(r.data->>'address', '')), lower($5)) > 0
+         )
+       ORDER BY r.is_emergency DESC,
+         CASE r.data->>'urgency' WHEN 'Khẩn cấp' THEN 0 WHEN 'Cao' THEN 1 ELSE 2 END ASC,
+         r.created_at DESC
+       LIMIT 50`,
+      [b.minLat, b.maxLat, b.minLon, b.maxLon, shortName],
+    );
+    availableRows = availableResult.rows;
+    for (const row of availableRows) {
+      await recordAccessAudit(db, actor, row.id, row.owner_id, 'offline_bundle_download');
+    }
+  }
 
   const generatedAt = new Date();
   const piiExpiresAt = new Date(generatedAt.getTime() + 24 * 60 * 60 * 1000);
 
+  const mapTask = (row: any, status: string) => ({
+    id: row.id,
+    revision: row.revision,
+    status,
+    verification: row.verification,
+    people: row.data.people,
+    types: row.data.types,
+    urgency: row.data.urgency,
+    isEmergency: Boolean(row.is_emergency),
+    legalBasis: row.legal_basis ?? 'consent',
+    region: row.data.address,
+    data: row.data,
+    contact: {
+      name: row.owner_name,
+      phone: row.phone,
+    },
+    location: {
+      latitude: Number(row.latitude),
+      longitude: Number(row.longitude),
+    },
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    expiresAt: piiExpiresAt.toISOString(),
+  });
+
   return {
     generatedAt: generatedAt.toISOString(),
+    province: province ?? '',
     piiExpiresHours: 24,
     piiExpiresAt: piiExpiresAt.toISOString(),
-    tasks: tasksResult.rows.map(row => ({
-      id: row.id,
-      revision: row.revision,
-      status: row.status,
-      verification: row.verification,
-      people: row.data.people,
-      types: row.data.types,
-      urgency: row.data.urgency,
-      isEmergency: Boolean(row.is_emergency),
-      legalBasis: row.legal_basis ?? 'consent',
-      region: row.data.address,
-      data: row.data,
-      contact: {
-        name: row.owner_name,
-        phone: row.phone,
-      },
-      location: {
-        latitude: Number(row.latitude),
-        longitude: Number(row.longitude),
-      },
-      createdAt: row.created_at,
-      updatedAt: row.updated_at,
-      expiresAt: piiExpiresAt.toISOString(),
-    })),
+    tasks: tasksResult.rows.map(row => mapTask(row, row.status)),
+    availableTasks: availableRows.map(row => mapTask(row, 'waiting')),
     hazards: hazardsResult.rows.map(h => ({
       id: h.id,
       title: h.title,
       severity: h.severity,
       kind: h.kind,
+      province: h.province ?? '',
       latitude: Number(h.latitude),
       longitude: Number(h.longitude),
       radiusMetres: Number(h.radius_metres),
       description: h.description ?? '',
+      evidenceIds: Array.isArray(h.evidence_ids) ? h.evidence_ids.map(String) : [],
       updatedAt: h.updated_at,
     })),
   };

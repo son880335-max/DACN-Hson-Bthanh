@@ -7,7 +7,6 @@ import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-import '../../../core/data/api_client.dart';
 import '../../../core/data/relief_repository.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
@@ -16,12 +15,15 @@ import '../../../core/widgets/app_header.dart';
 import '../../../core/widgets/permission_helper.dart';
 import '../../../core/widgets/sync_status.dart';
 import '../../../core/widgets/vietnam_map_widget.dart';
+import '../widgets/hazard_report_sheet.dart';
 
+/// Màn hình dẫn đường riêng cho từng yêu cầu cứu trợ đã tiếp nhận.
 class R13RescueNavigationRouteScreen extends StatefulWidget {
   final String taskId;
   final String address;
   final double? targetLat;
   final double? targetLon;
+  final String? province;
   final String? offlinePmtilesPath;
   final List<Map<String, dynamic>> tasks;
 
@@ -31,6 +33,7 @@ class R13RescueNavigationRouteScreen extends StatefulWidget {
     this.address = '',
     this.targetLat,
     this.targetLon,
+    this.province,
     this.offlinePmtilesPath,
     this.tasks = const [],
   });
@@ -64,6 +67,23 @@ class _R13RescueNavigationRouteScreenState
     _load();
   }
 
+  List<MapHazardPoint> _toHazardPoints(List<Map<String, dynamic>> raw) {
+    return raw
+        .where((h) => h['latitude'] != null && h['longitude'] != null)
+        .map(
+          (h) => MapHazardPoint(
+            id: (h['id'] ?? '').toString(),
+            latitude: (h['latitude'] as num).toDouble(),
+            longitude: (h['longitude'] as num).toDouble(),
+            severity: (h['severity'] ?? 'danger').toString(),
+            kind: (h['kind'] ?? 'flood_zone').toString(),
+            title: (h['title'] ?? '').toString(),
+            radiusMetres: (h['radiusMetres'] as num?)?.toInt() ?? 500,
+          ),
+        )
+        .toList();
+  }
+
   Future<void> _load() async {
     setState(() => _loading = true);
     try {
@@ -74,24 +94,31 @@ class _R13RescueNavigationRouteScreenState
         _destLon = (loc?['longitude'] as num?)?.toDouble();
         _address = (detail['data']?['address'] ?? _address).toString();
       }
-      final overview = await reliefRepository.mapOverview();
-      final rawHazards = (overview['hazards'] as List? ?? []);
-      _hazards = rawHazards
+      final overview = await reliefRepository.mapOverview(
+        province: widget.province,
+      );
+      final rawHazards = (overview['hazards'] as List? ?? [])
           .map((e) => Map<String, dynamic>.from(e as Map))
-          .map(
-            (h) => MapHazardPoint(
-              id: h['id'].toString(),
-              latitude: (h['latitude'] as num).toDouble(),
-              longitude: (h['longitude'] as num).toDouble(),
-              severity: (h['severity'] ?? 'severe').toString(),
-              kind: (h['kind'] ?? 'flood_zone').toString(),
-              title: (h['title'] ?? '').toString(),
-              radiusMetres: (h['radiusMetres'] as num?)?.toInt() ?? 500,
-            ),
-          )
           .toList();
+      final localPending = reliefRepository
+          .hazardsForProvince(widget.province)
+          .where((h) => h['localOnly'] == true)
+          .toList();
+      _hazards = _toHazardPoints([...localPending, ...rawHazards]);
     } catch (_) {
-      // Keep offline fallback if network is unavailable.
+      if ((_destLat == null || _destLon == null) && widget.taskId.isNotEmpty) {
+        final cached = await reliefRepository.cachedRescueTask(widget.taskId);
+        final loc = cached?['location'] as Map?;
+        _destLat = (loc?['latitude'] as num?)?.toDouble();
+        _destLon = (loc?['longitude'] as num?)?.toDouble();
+        if (_address.isEmpty) {
+          _address =
+              (cached?['data']?['address'] ?? cached?['region'] ?? '').toString();
+        }
+      }
+      _hazards = _toHazardPoints(
+        reliefRepository.hazardsForProvince(widget.province),
+      );
     }
 
     if (mounted) setState(() => _loading = false);
@@ -102,29 +129,21 @@ class _R13RescueNavigationRouteScreenState
 
   Future<void> _fetchOriginGps({bool interactive = false}) async {
     if (_locatingOrigin) return;
-    if (mounted) {
-      setState(() => _locatingOrigin = true);
-    }
+    if (mounted) setState(() => _locatingOrigin = true);
     try {
       final outcome = await PermissionHelper.ensureLocationPermission(
         context,
         rationale:
-            'Ứng dụng cần vị trí GPS để hiển thị vị trí xuất phát của đội trên bản đồ hành trình.',
+            'Ứng dụng cần vị trí GPS để hiển thị vị trí xuất phát của đội trên bản đồ.',
         interactive: interactive,
       );
       if (outcome != PermissionOutcome.granted) {
         if (!mounted) return;
         setState(() {
           _originStatus = outcome == PermissionOutcome.serviceDisabled
-              ? 'Định vị GPS đang tắt — chưa hiển thị vị trí xuất phát.'
-              : 'Chưa cấp quyền vị trí — bấm "Cập nhật vị trí của tôi" để bật.';
+              ? 'Định vị GPS đang tắt.'
+              : 'Chưa cấp quyền vị trí.';
         });
-        if (interactive && outcome == PermissionOutcome.denied) {
-          showFailure(
-            context,
-            'Chưa có quyền vị trí để định vị điểm xuất phát.',
-          );
-        }
         return;
       }
       final pos = await Geolocator.getCurrentPosition(
@@ -137,46 +156,21 @@ class _R13RescueNavigationRouteScreenState
         _originLat = pos.latitude;
         _originLon = pos.longitude;
         _originStatus =
-            'Vị trí của bạn: ${pos.latitude.toStringAsFixed(5)}, ${pos.longitude.toStringAsFixed(5)}';
+            'Vị trí đội: ${pos.latitude.toStringAsFixed(5)}, ${pos.longitude.toStringAsFixed(5)}';
       });
     } catch (_) {
       if (!mounted) return;
-      setState(() {
-        _originStatus = 'Chưa lấy được tín hiệu GPS hiện tại.';
-      });
-      if (interactive) {
-        showFailure(context, 'Chưa lấy được vị trí GPS hiện tại. Hãy thử lại.');
-      }
+      setState(() => _originStatus = 'Chưa lấy được tín hiệu GPS.');
     } finally {
       if (mounted) setState(() => _locatingOrigin = false);
     }
   }
 
-  Future<void> _openGoogleMaps() async {
+  Future<void> _openGoogleMapsDirect() async {
     if (_destLat == null || _destLon == null) {
-      showFailure(context, 'Chưa có tọa độ điểm đến để mở chỉ đường.');
+      showFailure(context, 'Chưa có tọa độ điểm đến.');
       return;
     }
-    final agreed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Mở dẫn đường Google Maps'),
-        content: Text(
-          'Lưu ý an toàn: Google Maps không phản ánh các đoạn đường ngập sâu hoặc tắc nghẽn do lũ (${_hazards.length} cảnh báo hiện có trong vùng). Luôn đối chiếu cảnh báo ngập trong ứng dụng khi di chuyển.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Quay lại'),
-          ),
-          ElevatedButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Mở Google Maps'),
-          ),
-        ],
-      ),
-    );
-    if (agreed != true) return;
     final url = Uri.parse(
       'https://www.google.com/maps/dir/?api=1&destination=$_destLat,$_destLon&travelmode=driving',
     );
@@ -190,7 +184,7 @@ class _R13RescueNavigationRouteScreenState
         if (!mounted) return;
         showFailure(
           context,
-          'Không mở được Google Maps trên thiết bị này. Đã sao chép tọa độ $_destLat, $_destLon.',
+          'Không mở được Google Maps. Đã sao chép tọa độ $_destLat, $_destLon.',
         );
       }
     } catch (_) {
@@ -198,44 +192,21 @@ class _R13RescueNavigationRouteScreenState
       if (mounted) {
         showFailure(
           context,
-          'Thiết bị chưa có ứng dụng bản đồ. Đã sao chép tọa độ $_destLat, $_destLon.',
+          'Không mở được Google Maps. Đã sao chép tọa độ $_destLat, $_destLon.',
         );
       }
     }
   }
 
-  Future<void> _reportRoadblock() async {
-    final result = await showDialog<({String title, String desc})>(
-      context: context,
-      builder: (_) => const _RoadblockDialog(),
+  Future<void> _reportHazard() async {
+    final reported = await showHazardReportSheet(
+      context,
+      initialProvince: widget.province,
+      initialLat: _originLat,
+      initialLon: _originLon,
     );
-    if (result == null || !mounted) return;
-    final lat = _originLat ?? _destLat;
-    final lon = _originLon ?? _destLon;
-    if (lat == null || lon == null || result.title.length < 2) {
-      showFailure(context, 'Thiếu tên đường hoặc tọa độ để gửi cảnh báo.');
-      return;
-    }
-    try {
-      await reliefRepository.createHazard({
-        'kind': 'road_blocked',
-        'severity': 'danger',
-        'title': result.title,
-        'description': result.desc,
-        'latitude': lat,
-        'longitude': lon,
-      });
+    if (reported && mounted) {
       await _load();
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Đã gửi cảnh báo đường tắc cho các đội khác.'),
-            backgroundColor: AppColors.primary,
-          ),
-        );
-      }
-    } on ApiFailure catch (e) {
-      if (mounted) showFailure(context, e.message);
     }
   }
 
@@ -247,7 +218,7 @@ class _R13RescueNavigationRouteScreenState
           id: 'origin',
           latitude: _originLat!,
           longitude: _originLon!,
-          label: 'Vị trí xuất phát',
+          label: 'Vị trí đội',
           colorHex: '#0284C7',
           radius: 9,
         ),
@@ -256,7 +227,7 @@ class _R13RescueNavigationRouteScreenState
           id: 'dest',
           latitude: _destLat!,
           longitude: _destLon!,
-          label: 'Điểm cần cứu trợ',
+          label: 'Điểm đến',
           colorHex: '#DC2626',
           radius: 10,
         ),
@@ -275,9 +246,39 @@ class _R13RescueNavigationRouteScreenState
     return Scaffold(
       backgroundColor: AppColors.canvas,
       appBar: AppHeader(
-        title: 'Hành trình cứu trợ',
+        title: 'Dẫn đường cứu trợ',
         showBackButton: true,
         onBack: () => Navigator.of(context).pop(),
+      ),
+      bottomNavigationBar: SafeArea(
+        child: Container(
+          padding: const EdgeInsets.all(14),
+          decoration: const BoxDecoration(
+            color: AppColors.surface,
+            border: Border(top: BorderSide(color: AppColors.borderSubtle)),
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: AppButton(
+                  text: 'Báo nguy hiểm',
+                  icon: Icons.warning_amber_rounded,
+                  variant: AppButtonVariant.outlined,
+                  onPressed: _reportHazard,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                flex: 2,
+                child: AppButton(
+                  text: 'Mở Google Maps',
+                  icon: Icons.directions,
+                  onPressed: _openGoogleMapsDirect,
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
       body: SafeArea(
         child: Column(
@@ -285,7 +286,7 @@ class _R13RescueNavigationRouteScreenState
             if (_loading) const LinearProgressIndicator(),
             Expanded(
               child: SingleChildScrollView(
-                padding: const EdgeInsets.all(20),
+                padding: const EdgeInsets.all(16),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
@@ -294,12 +295,13 @@ class _R13RescueNavigationRouteScreenState
                       centerLat: _destLat ?? _originLat ?? 16.0,
                       centerLon: _destLon ?? _originLon ?? 107.5,
                       zoom: _destLat != null ? 13.5 : 5.5,
+                      showHazardLegend: true,
                       offlinePmtilesPath: widget.offlinePmtilesPath,
                       markers: markers,
                       hazards: _hazards,
                       routePoints: route,
                     ),
-                    const SizedBox(height: 16),
+                    const SizedBox(height: 14),
                     Container(
                       padding: const EdgeInsets.all(14),
                       decoration: BoxDecoration(
@@ -320,16 +322,16 @@ class _R13RescueNavigationRouteScreenState
                                 : 'Chưa có tọa độ điểm đến.',
                             style: AppTypography.secondary,
                           ),
-                          const SizedBox(height: 6),
+                          const SizedBox(height: 4),
                           Text(
-                            'Cảnh báo ngập/tắc đang hiệu lực: ${_hazards.length}',
+                            'Điểm nguy hiểm trong khu vực: ${_hazards.length}',
                             style: AppTypography.secondary,
                           ),
                           if (_originStatus != null) ...[
-                            const SizedBox(height: 6),
+                            const SizedBox(height: 4),
                             Text(_originStatus!, style: AppTypography.secondary),
                           ],
-                          const SizedBox(height: 8),
+                          const SizedBox(height: 6),
                           Align(
                             alignment: Alignment.centerLeft,
                             child: TextButton.icon(
@@ -340,25 +342,12 @@ class _R13RescueNavigationRouteScreenState
                               label: Text(
                                 _locatingOrigin
                                     ? 'Đang lấy vị trí...'
-                                    : 'Cập nhật vị trí của tôi',
+                                    : 'Cập nhật vị trí đội',
                               ),
                             ),
                           ),
                         ],
                       ),
-                    ),
-                    const SizedBox(height: 16),
-                    AppButton(
-                      text: 'Mở chỉ đường Google Maps',
-                      icon: Icons.directions,
-                      onPressed: _openGoogleMaps,
-                    ),
-                    const SizedBox(height: 12),
-                    AppButton(
-                      text: 'Báo đoạn đường ngập sâu / tắc',
-                      icon: Icons.warning_amber_outlined,
-                      variant: AppButtonVariant.secondary,
-                      onPressed: _reportRoadblock,
                     ),
                   ],
                 ),
@@ -367,59 +356,6 @@ class _R13RescueNavigationRouteScreenState
           ],
         ),
       ),
-    );
-  }
-}
-
-class _RoadblockDialog extends StatefulWidget {
-  const _RoadblockDialog();
-
-  @override
-  State<_RoadblockDialog> createState() => _RoadblockDialogState();
-}
-
-class _RoadblockDialogState extends State<_RoadblockDialog> {
-  final _titleCtrl = TextEditingController();
-  final _descCtrl = TextEditingController();
-
-  @override
-  void dispose() {
-    _titleCtrl.dispose();
-    _descCtrl.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      title: const Text('Báo đoạn đường ngập sâu / tắc'),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          TextField(
-            controller: _titleCtrl,
-            decoration: const InputDecoration(labelText: 'Tên tuyến đường / vị trí'),
-          ),
-          const SizedBox(height: 8),
-          TextField(
-            controller: _descCtrl,
-            decoration: const InputDecoration(labelText: 'Mức độ ngập / cản trở'),
-          ),
-        ],
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Hủy'),
-        ),
-        ElevatedButton(
-          onPressed: () => Navigator.pop(context, (
-            title: _titleCtrl.text.trim(),
-            desc: _descCtrl.text.trim(),
-          )),
-          child: const Text('Gửi cảnh báo'),
-        ),
-      ],
     );
   }
 }

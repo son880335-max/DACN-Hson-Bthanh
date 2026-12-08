@@ -38,6 +38,7 @@ class _R06MyTeamScreenState extends State<R06MyTeamScreen> {
   String _reviewReason = '';
   List<Map<String, dynamic>> _documents = [];
   bool _loading = true;
+  bool _offline = false;
   bool _saving = false;
   bool _uploadingDoc = false;
 
@@ -60,32 +61,42 @@ class _R06MyTeamScreenState extends State<R06MyTeamScreen> {
     super.dispose();
   }
 
+  void _applyTeamData(Map<String, dynamic> data) {
+    if (data['teamName'] == null) return;
+    _teamNameCtrl.text = (data['teamName'] ?? '').toString();
+    _leaderNameCtrl.text = (data['leaderName'] ?? '').toString();
+    _leaderIdCtrl.text = (data['leaderIdNumber'] ?? '').toString();
+    _contactPhoneCtrl.text = (data['contactPhone'] ?? '').toString();
+    final p = (data['province'] ?? '').toString();
+    if (vietnamProvinces.contains(p)) _province = p;
+    final comms =
+        (data['communes'] as List? ?? []).map((e) => e.toString()).toList();
+    _communesCtrl.text = comms.join(', ');
+    _memberCount = (data['memberCount'] as num?)?.toInt() ?? 1;
+    _vehiclesCtrl.text = (data['vehicles'] ?? '').toString();
+    _suppliesCtrl.text = (data['supplies'] ?? '').toString();
+    _capabilitiesCtrl.text = (data['capabilities'] ?? '').toString();
+    _status = (data['status'] ?? 'pending').toString();
+    _reviewReason = (data['reviewReason'] ?? '').toString();
+    _documents = (data['documents'] as List? ?? [])
+        .map((e) => Map<String, dynamic>.from(e as Map))
+        .toList();
+  }
+
   Future<void> _load() async {
     setState(() => _loading = true);
     try {
       final data = await reliefRepository.getMyTeam();
       if (!mounted) return;
-      if (data['teamName'] != null) {
-        _teamNameCtrl.text = (data['teamName'] ?? '').toString();
-        _leaderNameCtrl.text = (data['leaderName'] ?? '').toString();
-        _leaderIdCtrl.text = (data['leaderIdNumber'] ?? '').toString();
-        _contactPhoneCtrl.text = (data['contactPhone'] ?? '').toString();
-        final p = (data['province'] ?? '').toString();
-        if (vietnamProvinces.contains(p)) _province = p;
-        final comms = (data['communes'] as List? ?? []).map((e) => e.toString()).toList();
-        _communesCtrl.text = comms.join(', ');
-        _memberCount = (data['memberCount'] as num?)?.toInt() ?? 1;
-        _vehiclesCtrl.text = (data['vehicles'] ?? '').toString();
-        _suppliesCtrl.text = (data['supplies'] ?? '').toString();
-        _capabilitiesCtrl.text = (data['capabilities'] ?? '').toString();
-        _status = (data['status'] ?? 'pending').toString();
-        _reviewReason = (data['reviewReason'] ?? '').toString();
-        _documents = (data['documents'] as List? ?? [])
-            .map((e) => Map<String, dynamic>.from(e as Map))
-            .toList();
-      }
+      _offline = false;
+      _applyTeamData(data);
     } catch (_) {
-      // Keep graceful UI when offline or mocked in tests.
+      if (!mounted) return;
+      final cached = reliefRepository.cachedMyTeam;
+      if (cached != null) {
+        _offline = true;
+        _applyTeamData(cached);
+      }
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -301,7 +312,8 @@ class _R06MyTeamScreenState extends State<R06MyTeamScreen> {
   Widget build(BuildContext context) {
     final suspended = _status == 'suspended';
     final approved = _status == 'approved';
-    final canEditOperations = !suspended;
+    final canEditOperations = !suspended && !_offline;
+    final canEditPending = !suspended && !_offline;
     return Scaffold(
       backgroundColor: AppColors.canvas,
       appBar: AppHeader(
@@ -322,6 +334,23 @@ class _R06MyTeamScreenState extends State<R06MyTeamScreen> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               if (_loading) const LinearProgressIndicator(),
+              if (_offline) ...[
+                Container(
+                  margin: const EdgeInsets.only(bottom: 12),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: AppColors.warningContainer,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: AppColors.warningBorder),
+                  ),
+                  child: Text(
+                    'Chế độ ngoại tuyến — Chỉ xem thông tin đã lưu.',
+                    style: AppTypography.bodyMedium.copyWith(
+                      color: AppColors.warning,
+                    ),
+                  ),
+                ),
+              ],
               Container(
                 padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
@@ -435,11 +464,11 @@ class _R06MyTeamScreenState extends State<R06MyTeamScreen> {
                     children: [
                       Text('Thông tin & Năng lực đội', style: AppTypography.cardTitle),
                       const SizedBox(height: 12),
-                      _field('Tên đội', _teamNameCtrl, enabled: !suspended),
+                      _field('Tên đội', _teamNameCtrl, enabled: canEditPending),
                       const SizedBox(height: 10),
-                      _field('Người phụ trách', _leaderNameCtrl, enabled: !suspended),
+                      _field('Người phụ trách', _leaderNameCtrl, enabled: canEditPending),
                       const SizedBox(height: 10),
-                      _field('Số điện thoại liên hệ', _contactPhoneCtrl, enabled: !suspended),
+                      _field('Số điện thoại liên hệ', _contactPhoneCtrl, enabled: canEditPending),
                       const SizedBox(height: 10),
                       Text('Tỉnh / Thành phố', style: AppTypography.secondaryMedium),
                       const SizedBox(height: 6),
@@ -454,45 +483,45 @@ class _R06MyTeamScreenState extends State<R06MyTeamScreen> {
                               ),
                             )
                             .toList(),
-                        onChanged: suspended
+                        onChanged: !canEditPending
                             ? null
                             : (v) {
                                 if (v != null) setState(() => _province = v);
                               },
                       ),
                       const SizedBox(height: 10),
-                      _field('Xã / Phường hoạt động', _communesCtrl, enabled: !suspended),
+                      _field('Xã / Phường hoạt động', _communesCtrl, enabled: canEditPending),
                       const SizedBox(height: 10),
                       Row(
                         children: [
                           Text('Số thành viên: $_memberCount', style: AppTypography.bodyMedium),
                           const Spacer(),
                           IconButton(
-                            onPressed: !suspended && _memberCount > 1
+                            onPressed: canEditPending && _memberCount > 1
                                 ? () => setState(() => _memberCount--)
                                 : null,
                             icon: const Icon(Icons.remove_circle_outline),
                           ),
                           IconButton(
-                            onPressed: !suspended && _memberCount < 500
+                            onPressed: canEditPending && _memberCount < 500
                                 ? () => setState(() => _memberCount++)
                                 : null,
                             icon: const Icon(Icons.add_circle_outline),
                           ),
                         ],
                       ),
-                      _field('Phương tiện', _vehiclesCtrl, enabled: !suspended),
+                      _field('Phương tiện', _vehiclesCtrl, enabled: canEditPending),
                       const SizedBox(height: 10),
-                      _field('Vật tư & Trang thiết bị', _suppliesCtrl, enabled: !suspended),
+                      _field('Vật tư & Trang thiết bị', _suppliesCtrl, enabled: canEditPending),
                       const SizedBox(height: 10),
-                      _field('Năng lực chuyên môn', _capabilitiesCtrl, enabled: !suspended),
+                      _field('Năng lực chuyên môn', _capabilitiesCtrl, enabled: canEditPending),
                       const SizedBox(height: 16),
                       AppButton(
                         text: _status == 'rejected'
                             ? 'Cập nhật và gửi duyệt lại'
                             : 'Lưu thông tin đội',
                         isLoading: _saving,
-                        onPressed: suspended ? null : _saveProfile,
+                        onPressed: canEditPending ? _saveProfile : null,
                       ),
                     ],
                   ),

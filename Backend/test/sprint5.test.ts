@@ -171,12 +171,12 @@ test('US-081..090: completion (1-tap & full outcome + completion photo), history
     assert.equal(rev.statusCode, 201, rev.body);
   }
 
-  // 2. Đội cứu hộ nhận req1, cố gắng complete trước khi arrived -> 409 INVALID_PROGRESS
+  // 2. Đội cứu hộ nhận req1, kiểm tra progress đúng thứ tự (không nhảy cóc accepted -> arrived)
   const act = (id: string, token: string, rev: number, command: unknown) =>
     send('POST', `/dispatch/${id}/actions`, token, { operationId: randomUUID(), revision: rev, command });
 
   assert.equal((await act(req1Id, rescueToken, 2, { action: 'claim' })).statusCode, 201);
-  assert.equal((await act(req1Id, rescueToken, 3, { action: 'complete' })).statusCode, 409);
+  assert.equal((await act(req1Id, rescueToken, 3, { action: 'progress', progress: 'arrived' })).statusCode, 409);
 
   // Tiến độ đúng thứ tự: travelling -> arrived (US-081)
   assert.equal((await act(req1Id, rescueToken, 3, { action: 'progress', progress: 'travelling' })).statusCode, 201);
@@ -249,11 +249,9 @@ test('US-081..090: completion (1-tap & full outcome + completion photo), history
   assert.equal(afterFb.json().stage, 'completed'); // BR16: không mở lại trạng thái
   assert.equal(afterFb.json().feedback.rating, 5);
 
-  // 5. Hoàn thành 1-chạm tối giản BR14 cho req2 (chỉ arrived -> complete không cần điền thêm gì)
+  // 5. Hoàn thành trực tiếp từ trạng thái đã nhận (accepted -> complete không cần qua bước trung gian)
   assert.equal((await act(req2Id, rescueToken, 2, { action: 'claim' })).statusCode, 201);
-  assert.equal((await act(req2Id, rescueToken, 3, { action: 'progress', progress: 'travelling' })).statusCode, 201);
-  assert.equal((await act(req2Id, rescueToken, 4, { action: 'progress', progress: 'arrived' })).statusCode, 201);
-  const oneTap = await act(req2Id, rescueToken, 5, { action: 'complete' });
+  const oneTap = await act(req2Id, rescueToken, 3, { action: 'complete' });
   assert.equal(oneTap.statusCode, 201, oneTap.body);
   assert.equal(oneTap.json().status, 'completed');
 });
@@ -413,4 +411,72 @@ test('US-095..100 & US-110: RBAC, permission grants, dashboard, statistics, CSV-
     reliefTypes: ['Sơ tán', 'Thực phẩm', 'Nước uống', 'Thuốc men', 'Cứu hộ'],
     urgencyLevels: ['Khẩn cấp', 'Cao', 'Trung bình'],
   });
+});
+
+test('Rescue hazard photo+GPS report (no manual title) and province-scoped waiting + offline bundle', async () => {
+  // 1. Upload ảnh khu vực nguy hiểm (kind='hazard') và tạo cảnh báo chỉ với GPS + ảnh chụp
+  const hazEv = await uploadMultipartImage(rescueToken, {
+    operationId: randomUUID(),
+    capturedAt: new Date().toISOString(),
+    latitude: 16.45812,
+    longitude: 107.62451,
+    kind: 'hazard',
+  });
+  assert.equal(hazEv.statusCode, 201, hazEv.body);
+  assert.equal(hazEv.json().kind, 'hazard');
+  const hazardEvId = hazEv.json().id as string;
+
+  const hazRes = await send('POST', '/map/hazards', rescueToken, {
+    latitude: 16.45812,
+    longitude: 107.62451,
+    evidenceIds: [hazardEvId],
+  });
+  assert.equal(hazRes.statusCode, 201, hazRes.body);
+  const hazBody = hazRes.json();
+  assert.equal(hazBody.province, 'Thành phố Huế');
+  assert.ok((hazBody.title as string).includes('Thành phố Huế'));
+  assert.deepEqual(hazBody.evidenceIds, [hazardEvId]);
+
+  // Admin / đội khác có thể xem được ảnh khu vực nguy hiểm
+  const imgRead = await app.inject({
+    method: 'GET',
+    url: `/api/v1/evidence/${hazardEvId}?thumb=1`,
+    headers: { authorization: `Bearer ${superAdminToken}` },
+  });
+  assert.equal(imgRead.statusCode, 200);
+
+  // 2. Tạo đơn tại Huế (đã duyệt), kiểm tra lọc ?province= và offline-bundle?province=
+  const hueCitizen = await seedAccount('Người dân Huế', '+84915550088', 'citizen');
+  const hueReq = await createSampleRequest(hueCitizen.token, {
+    address: 'Xã Thủy Thanh, Thành phố Huế',
+    latitude: 16.461,
+    longitude: 107.628,
+  });
+  assert.equal(hueReq.statusCode, 201, hueReq.body);
+  const hueReqId = hueReq.json().requestId as string;
+  const approveHue = await send('POST', `/requests/${hueReqId}/reviews`, reviewerAdminToken, {
+    operationId: randomUUID(),
+    decision: 'valid',
+    reason: 'Hợp lệ',
+  }, 1);
+  assert.equal(approveHue.statusCode, 201, approveHue.body);
+
+  const waitingHue = await send(
+    'GET',
+    `/dispatch?mode=waiting&province=${encodeURIComponent('Thành phố Huế')}`,
+    rescueToken,
+  );
+  assert.equal(waitingHue.statusCode, 200, waitingHue.body);
+  assert.ok((waitingHue.json().items as any[]).some(i => i.id === hueReqId));
+
+  const bundleHue = await send(
+    'GET',
+    `/dispatch/offline-bundle?province=${encodeURIComponent('Thành phố Huế')}`,
+    rescueToken,
+  );
+  assert.equal(bundleHue.statusCode, 200, bundleHue.body);
+  const bundleJson = bundleHue.json();
+  assert.equal(bundleJson.province, 'Thành phố Huế');
+  assert.ok((bundleJson.availableTasks as any[]).some(t => t.id === hueReqId));
+  assert.ok((bundleJson.hazards as any[]).some(h => h.id === hazBody.id && h.evidenceIds?.includes(hazardEvId)));
 });

@@ -12,7 +12,7 @@ import { ObjectStorage } from './storage.js';
 const metadataSchema = z.object({ operationId: z.string().uuid(), capturedAt: z.string().datetime({ offset: true }),
   latitude: z.number().finite().min(-90).max(90).nullable().default(null),
   longitude: z.number().finite().min(-180).max(180).nullable().default(null),
-  kind: z.enum(['request', 'completion']).optional(),
+  kind: z.enum(['request', 'completion', 'hazard']).optional(),
 }).strict().refine(v => (v.latitude === null) === (v.longitude === null), 'GPS ảnh cần đủ hai tọa độ hoặc để trống.');
 sharp.cache({ memory: 32, files: 0, items: 20 });
 sharp.concurrency(2);
@@ -24,8 +24,10 @@ export class EvidenceService {
     if (actor.role !== 'citizen' && actor.role !== 'rescue') {
       throw new ApiError(403, 'FORBIDDEN', 'Bạn không có quyền thực hiện thao tác này.');
     }
-    const kind = actor.role === 'rescue' ? 'completion' : 'request';
     const data = metadataSchema.parse(metadata);
+    const kind = actor.role === 'rescue'
+      ? (data.kind === 'hazard' ? 'hazard' : 'completion')
+      : 'request';
     if (!bytes.length || bytes.length > this.config.MAX_IMAGE_BYTES) {
       throw new ApiError(413, 'IMAGE_TOO_LARGE', 'Ảnh vượt giới hạn xử lý. Bạn có thể gửi yêu cầu không có ảnh.');
     }
@@ -66,8 +68,12 @@ export class EvidenceService {
     const row = result.rows[0];
     if (!row) throw new ApiError(404, 'EVIDENCE_NOT_FOUND', 'Không tìm thấy ảnh.');
     if (row.owner_id !== actor.id) {
-      if (!row.request_id) throw new ApiError(404, 'EVIDENCE_NOT_FOUND', 'Không tìm thấy ảnh.');
-      await this.requests.canReadPrivate(actor, row.request_id, undefined, { allowHistoricalRescue: row.kind === 'completion' });
+      if (row.kind === 'hazard' && (actor.role === 'rescue' || actor.role === 'admin')) {
+        // Ảnh khu vực nguy hiểm được chia sẻ cho đội cứu hộ và quản trị viên.
+      } else {
+        if (!row.request_id) throw new ApiError(404, 'EVIDENCE_NOT_FOUND', 'Không tìm thấy ảnh.');
+        await this.requests.canReadPrivate(actor, row.request_id, undefined, { allowHistoricalRescue: row.kind === 'completion' });
+      }
     }
     const expected=thumbnail?row.thumbnail_sha256:row.sha256;
     const etag=expected?'"'+expected+'"':null;

@@ -129,7 +129,7 @@ void main() {
     expect(find.textContaining('Hiện chưa có cảnh báo ngập đang hiệu lực.'), findsOneWidget);
   });
 
-  testWidgets('R13RescueNavigationRouteScreen shows flood warning dialog before external Google Maps', (tester) async {
+  testWidgets('R13RescueNavigationRouteScreen loads single target and opens Google Maps directly', (tester) async {
     tester.view.physicalSize = const Size(800, 1400);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -140,7 +140,7 @@ void main() {
           return http.Response(
             jsonEncode({
               'id': 't-1',
-              'status': 'travelling',
+              'status': 'accepted',
               'data': {'address': 'Xã Tân Tiến, Chương Mỹ'},
               'location': {'latitude': 20.892, 'longitude': 105.619},
             }),
@@ -178,15 +178,9 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.textContaining('20.89200, 105.61900'), findsOneWidget);
-    final navBtn = find.widgetWithText(AppButton, 'Mở chỉ đường Google Maps');
-    await tester.ensureVisible(navBtn);
-    await tester.tap(navBtn);
-    await tester.pumpAndSettle();
-
-    expect(find.text('Mở dẫn đường Google Maps'), findsOneWidget);
-    expect(find.textContaining('Google Maps không phản ánh các đoạn đường ngập sâu'), findsOneWidget);
-    await tester.tap(find.text('Quay lại'));
-    await tester.pumpAndSettle();
+    expect(find.text('Điểm nguy hiểm trong khu vực: 1'), findsOneWidget);
+    expect(find.widgetWithText(AppButton, 'Mở Google Maps'), findsOneWidget);
+    expect(find.widgetWithText(AppButton, 'Báo nguy hiểm'), findsOneWidget);
   });
 
   testWidgets('C10TrackRescueScreen displays assigned rescue team and Vietnam map', (tester) async {

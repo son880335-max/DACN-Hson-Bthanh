@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -19,6 +20,7 @@ import '../../core/widgets/permission_helper.dart';
 import '../citizen/screens/c08_request_detail_waiting_screen.dart';
 import '../citizen/screens/c10_track_rescue_screen.dart';
 import '../rescue/screens/r13_rescue_navigation_route_screen.dart';
+import '../rescue/widgets/hazard_report_sheet.dart';
 
 const statuses = {
   'waiting': 'Chờ tiếp nhận',
@@ -41,24 +43,26 @@ class DispatchScreen extends StatefulWidget {
 class _DispatchScreenState extends State<DispatchScreen> {
   final search = TextEditingController();
   final items = <Json>[];
-  late String _currentMode = widget.mode;
+  late final String _currentMode = widget.mode;
   String? cursor, error, status, type, urgency;
   String appliedSearch = '';
   Position? position;
   double? radius;
-  bool loading = false, locating = false;
+  bool loading = false, locating = false, _offlineFallback = false, _syncingOutbox = false;
   int generation = 0;
   Timer? timer;
 
   bool get waiting => _currentMode == 'waiting';
   bool get admin => _currentMode == 'admin';
   bool get citizen => _currentMode == 'mine';
-  bool get isRescueAssignedOrHistory =>
-      _currentMode == 'assigned' || _currentMode == 'history';
+  bool get isAssigned => _currentMode == 'assigned';
+  bool get isHistory => _currentMode == 'history';
+  bool get isRescueAssignedOrHistory => isAssigned || isHistory;
 
   @override
   void initState() {
     super.initState();
+    reliefRepository.addListener(_onRepoChanged);
     unawaited(load());
     timer = Timer.periodic(const Duration(seconds: 15), (_) {
       if (!loading &&
@@ -70,8 +74,28 @@ class _DispatchScreenState extends State<DispatchScreen> {
     });
   }
 
+  void _onRepoChanged() {
+    if (!mounted) return;
+    if (_offlineFallback && isAssigned) {
+      setState(() {
+        items
+          ..clear()
+          ..addAll(reliefRepository.rescueOfflineTasks);
+      });
+    } else if (_offlineFallback && isHistory) {
+      setState(() {
+        items
+          ..clear()
+          ..addAll(reliefRepository.rescueOfflineHistory);
+      });
+    } else {
+      setState(() {});
+    }
+  }
+
   @override
   void dispose() {
+    reliefRepository.removeListener(_onRepoChanged);
     timer?.cancel();
     search.dispose();
     super.dispose();
@@ -103,24 +127,73 @@ class _DispatchScreenState extends State<DispatchScreen> {
         '/dispatch?${Uri(queryParameters: params).query}',
       );
       if (!mounted || stamp != generation) return;
+      final fetched = (result['items'] as List).cast<Json>();
+      if (isHistory && !more) {
+        unawaited(reliefRepository.cacheRescueHistory(fetched));
+      }
       setState(() {
+        _offlineFallback = false;
         if (!more) items.clear();
-        items.addAll((result['items'] as List).cast<Json>());
+        if (isAssigned && !more) {
+          final fetchedIds = fetched.map((e) => e['id'].toString()).toSet();
+          final localPending = reliefRepository.rescueOfflineTasks
+              .where(
+                (t) =>
+                    t['_pendingSync'] == true &&
+                    !fetchedIds.contains(t['id'].toString()),
+              )
+              .toList();
+          items.addAll(localPending);
+        }
+        if (isHistory && !more) {
+          final fetchedIds = fetched.map((e) => e['id'].toString()).toSet();
+          final localDone = reliefRepository.rescueOfflineHistory
+              .where(
+                (t) =>
+                    t['_pendingSync'] == true &&
+                    !fetchedIds.contains(t['id'].toString()),
+              )
+              .toList();
+          items.addAll(localDone);
+        }
+        items.addAll(fetched);
         cursor = result['nextCursor'] as String?;
         error = null;
       });
     } catch (exception) {
       if (mounted && stamp == generation) {
-        setState(() {
-          if (exception is ApiFailure &&
-              [401, 403].contains(exception.status)) {
-            items.clear();
+        final isRetryable =
+            exception is! ApiFailure || exception.retryable;
+        if (isRetryable && isAssigned) {
+          setState(() {
+            _offlineFallback = true;
+            items
+              ..clear()
+              ..addAll(reliefRepository.rescueOfflineTasks);
             cursor = null;
-          }
-          error = exception is ApiFailure
-              ? exception.message
-              : 'Không tải được danh sách.';
-        });
+            error = null;
+          });
+        } else if (isRetryable && isHistory) {
+          setState(() {
+            _offlineFallback = true;
+            items
+              ..clear()
+              ..addAll(reliefRepository.rescueOfflineHistory);
+            cursor = null;
+            error = null;
+          });
+        } else {
+          setState(() {
+            if (exception is ApiFailure &&
+                [401, 403].contains(exception.status)) {
+              items.clear();
+              cursor = null;
+            }
+            error = exception is ApiFailure
+                ? exception.message
+                : 'Không tải được danh sách.';
+          });
+        }
       }
     } finally {
       if (mounted && stamp == generation) setState(() => loading = false);
@@ -172,11 +245,121 @@ class _DispatchScreenState extends State<DispatchScreen> {
         builder: (_) => DispatchDetail(
           item: item,
           mode: _currentMode,
+          initialOfflineData:
+              (_offlineFallback || item['_pendingSync'] == true) ? item : null,
           onConflict: () => unawaited(load()),
         ),
       ),
     );
     if (mounted) await load();
+  }
+
+  Future<void> _callItem(Json item) async {
+    String phone = (item['contact']?['phone'] ?? '').toString().trim();
+    if (phone.isEmpty && !_offlineFallback) {
+      try {
+        final detail = await reliefRepository.dispatchDetail(item['id'].toString());
+        phone = (detail['contact']?['phone'] ?? '').toString().trim();
+      } catch (_) {
+        final cached = await reliefRepository.cachedRescueTask(item['id'].toString());
+        phone = (cached?['contact']?['phone'] ?? '').toString().trim();
+      }
+    }
+    if (phone.isEmpty) {
+      if (mounted) message(context, 'Chưa có số điện thoại liên hệ.');
+      return;
+    }
+    final uri = Uri(scheme: 'tel', path: phone);
+    try {
+      final launched = await launchUrl(uri);
+      if (!launched && mounted) {
+        message(context, 'Số liên hệ: $phone');
+      }
+    } catch (_) {
+      if (mounted) message(context, 'Số liên hệ: $phone');
+    }
+  }
+
+  void _navigateItem(Json item) {
+    final loc = item['location'] as Map?;
+    final data = item['data'] as Map?;
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => R13RescueNavigationRouteScreen(
+          taskId: item['id']?.toString() ?? '',
+          address: (data?['address'] ?? item['region'] ?? '').toString(),
+          targetLat: (loc?['latitude'] as num?)?.toDouble(),
+          targetLon: (loc?['longitude'] as num?)?.toDouble(),
+          province: reliefRepository.cachedMyTeam?['province']?.toString(),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _completeItemQuick(Json item) async {
+    final result = await showModalBottomSheet<Json>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: AppColors.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (_) => _CompleteTaskSheet(
+        defaultPeople: (item['people'] as num?)?.toInt(),
+      ),
+    );
+    if (result == null || !mounted) return;
+    final localPhotos = (result.remove('_localPhotos') as List<Uint8List>?) ?? const <Uint8List>[];
+    final id = item['id'].toString();
+    final rev = (item['revision'] as num?)?.toInt() ?? 1;
+    try {
+      final res = await reliefRepository.queueRescueAction(
+        id,
+        rev,
+        {'action': 'complete', ...result},
+        localPhotos: localPhotos,
+        taskSnapshot: item,
+      );
+      if (!mounted) return;
+      final queued = res['queued'] == true;
+      message(
+        context,
+        queued
+            ? 'Đã lưu hoàn thành nhiệm vụ (chờ đồng bộ).'
+            : 'Đã hoàn thành nhiệm vụ.',
+      );
+      await load();
+    } on ApiFailure catch (e) {
+      if (mounted) message(context, e.message);
+    }
+  }
+
+  Future<void> _syncPendingOutbox() async {
+    if (_syncingOutbox) return;
+    setState(() => _syncingOutbox = true);
+    try {
+      await reliefRepository.flushRescueOutbox();
+      if (!mounted) return;
+      message(context, 'Đã đồng bộ dữ liệu.');
+      await load();
+    } on ApiFailure catch (e) {
+      if (mounted) message(context, e.message);
+    } finally {
+      if (mounted) setState(() => _syncingOutbox = false);
+    }
+  }
+
+  String _outboxLabel(Json op) {
+    final action = (op['command']?['action'] ?? '').toString();
+    final taskLabel = (op['taskLabel'] ?? '').toString();
+    final suffix = taskLabel.isNotEmpty ? ': $taskLabel' : '';
+    return switch (action) {
+      'claim' => 'Nhận nhiệm vụ$suffix',
+      'complete' => 'Hoàn thành nhiệm vụ$suffix',
+      'return' => 'Trả nhiệm vụ$suffix',
+      'progress' => 'Cập nhật tiến độ$suffix',
+      _ => 'Cập nhật nhiệm vụ$suffix',
+    };
   }
 
   Widget filter(
@@ -215,8 +398,8 @@ class _DispatchScreenState extends State<DispatchScreen> {
       'mine' => 'Yêu cầu của tôi',
       'admin' => 'Điều phối yêu cầu',
       'waiting' => 'Nhiệm vụ chờ nhận',
-      'history' => 'Lịch sử nhiệm vụ',
-      _ => 'Nhiệm vụ đã nhận',
+      'history' => 'Đã xử lý',
+      _ => 'Đang xử lý',
     };
     final activeTypes = reliefRepository.reliefTypes;
     final activeUrgencies = reliefRepository.urgencyLevels;
@@ -224,6 +407,10 @@ class _DispatchScreenState extends State<DispatchScreen> {
     final safeUrgency = urgency != null && activeUrgencies.contains(urgency)
         ? urgency
         : null;
+    final pendingOps = reliefRepository.rescueOutbox;
+    final pendingHazards = reliefRepository.pendingHazardReports;
+    final totalPending = pendingOps.length + pendingHazards.length;
+
     return Scaffold(
       appBar: AppBar(
         title: Text(title),
@@ -248,38 +435,91 @@ class _DispatchScreenState extends State<DispatchScreen> {
           ),
         ],
       ),
+      floatingActionButton: isAssigned
+          ? FloatingActionButton.extended(
+              heroTag: 'fab_hazard_assigned',
+              backgroundColor: AppColors.danger,
+              foregroundColor: Colors.white,
+              onPressed: () async {
+                final reported = await showHazardReportSheet(
+                  context,
+                  initialProvince:
+                      reliefRepository.cachedMyTeam?['province']?.toString(),
+                );
+                if (reported && mounted) setState(() {});
+              },
+              icon: const Icon(Icons.warning_amber_rounded),
+              label: const Text('Báo nguy hiểm'),
+            )
+          : null,
       body: SafeArea(
         child: ListView(
-          padding: const EdgeInsets.all(16),
+          padding: EdgeInsets.fromLTRB(16, 14, 16, isAssigned ? 90 : 20),
           children: [
-            if (isRescueAssignedOrHistory) ...[
-              SegmentedButton<String>(
-                segments: const [
-                  ButtonSegment<String>(
-                    value: 'assigned',
-                    icon: Icon(Icons.local_shipping_outlined),
-                    label: Text('Đang xử lý'),
+            if (_offlineFallback && isRescueAssignedOrHistory) ...[
+              Container(
+                margin: const EdgeInsets.only(bottom: 12),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: AppColors.warningContainer,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: AppColors.warningBorder),
+                ),
+                child: Text(
+                  isAssigned
+                      ? 'Chế độ ngoại tuyến — Đang hiển thị nhiệm vụ lưu trên thiết bị.'
+                      : 'Chế độ ngoại tuyến — Đang hiển thị lịch sử lưu trên thiết bị.',
+                  style: AppTypography.bodyMedium.copyWith(
+                    color: AppColors.warning,
                   ),
-                  ButtonSegment<String>(
-                    value: 'history',
-                    icon: Icon(Icons.history),
-                    label: Text('Lịch sử đã xong'),
-                  ),
-                ],
-                selected: {_currentMode},
-                onSelectionChanged: (selection) {
-                  final next = selection.first;
-                  if (next != _currentMode) {
-                    setState(() {
-                      _currentMode = next;
-                      cursor = null;
-                      items.clear();
-                    });
-                    unawaited(load());
-                  }
-                },
+                ),
               ),
-              const SizedBox(height: 12),
+            ],
+            if (isAssigned && totalPending > 0) ...[
+              Container(
+                margin: const EdgeInsets.only(bottom: 12),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: AppColors.surface,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: AppColors.borderSubtle),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          'Chờ đồng bộ ($totalPending)',
+                          style: AppTypography.cardTitle,
+                        ),
+                        TextButton.icon(
+                          onPressed: _syncingOutbox ? null : _syncPendingOutbox,
+                          icon: const Icon(Icons.sync, size: 18),
+                          label: const Text('Đồng bộ ngay'),
+                        ),
+                      ],
+                    ),
+                    for (final op in pendingOps)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: Text(
+                          '• ${_outboxLabel(op)}',
+                          style: AppTypography.secondary,
+                        ),
+                      ),
+                    for (final h in pendingHazards)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: Text(
+                          '• Báo khu vực nguy hiểm (${(h['photosBase64'] as List? ?? []).length} ảnh)',
+                          style: AppTypography.secondary,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
             ],
             if (citizen) ...[
               const Text('Lịch sử yêu cầu đã gửi'),
@@ -446,14 +686,47 @@ class _DispatchScreenState extends State<DispatchScreen> {
                         'Mã: ${item['id']}',
                         style: Theme.of(context).textTheme.bodySmall,
                       ),
-                      const SizedBox(height: 8),
-                      OutlinedButton(
-                        style: dispatchOutline,
-                        onPressed: () => open(item),
-                        child: Text(
-                          waiting ? 'Xem và nhận nhiệm vụ' : 'Xem chi tiết',
+                      const SizedBox(height: 10),
+                      if (isAssigned)
+                        Row(
+                          children: [
+                            OutlinedButton(
+                              onPressed: () => _callItem(item),
+                              child: const Text('Gọi'),
+                            ),
+                            const SizedBox(width: 8),
+                            OutlinedButton(
+                              onPressed: () => _navigateItem(item),
+                              child: const Text('Chỉ đường'),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: FilledButton(
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: AppColors.success,
+                                ),
+                                onPressed: () => _completeItemQuick(item),
+                                child: const Text('Hoàn thành'),
+                              ),
+                            ),
+                          ],
+                        )
+                      else
+                        OutlinedButton(
+                          style: dispatchOutline,
+                          onPressed: () => open(item),
+                          child: Text(
+                            waiting ? 'Xem và nhận nhiệm vụ' : 'Xem chi tiết',
+                          ),
                         ),
-                      ),
+                      if (isAssigned)
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: TextButton(
+                            onPressed: () => open(item),
+                            child: const Text('Xem chi tiết'),
+                          ),
+                        ),
                     ],
                   ),
                 ),
@@ -603,7 +876,15 @@ class _DispatchDetailState extends State<DispatchDetail> {
       final Json response;
       if (isRescueQueueable) {
         final rev = (pending!['revision'] as num?)?.toInt() ?? 1;
-        response = await reliefRepository.queueRescueAction(id, rev, command);
+        final localPhotos =
+            (pending!['_localPhotos'] as List<Uint8List>?) ?? const <Uint8List>[];
+        response = await reliefRepository.queueRescueAction(
+          id,
+          rev,
+          command,
+          localPhotos: localPhotos,
+          taskSnapshot: current ?? widget.item,
+        );
       } else {
         response = await reliefRepository.api.json(
           'POST',
@@ -752,10 +1033,13 @@ class _DispatchDetailState extends State<DispatchDetail> {
       ),
     );
     if (result == null || !mounted) return;
+    final localPhotos =
+        (result.remove('_localPhotos') as List<Uint8List>?) ?? const <Uint8List>[];
     pending = {
       'operationId': const Uuid().v4(),
       'revision': (current ?? widget.item)['revision'],
       'command': {'action': 'complete', ...result},
+      if (localPhotos.isNotEmpty) '_localPhotos': localPhotos,
     };
     await submit();
   }
@@ -939,33 +1223,9 @@ class _DispatchDetailState extends State<DispatchDetail> {
                         icon: const Icon(Icons.handshake_outlined),
                         label: const Text('Nhận nhiệm vụ'),
                       )
-                    else if (status == 'accepted' || status == 'travelling')
-                      FilledButton.icon(
-                        style: dispatchPrimary.copyWith(
-                          backgroundColor: const WidgetStatePropertyAll(
-                            AppColors.primary,
-                          ),
-                        ),
-                        onPressed: enabled
-                            ? () => send({
-                                'action': 'progress',
-                                'progress': status == 'accepted'
-                                    ? 'travelling'
-                                    : 'arrived',
-                              })
-                            : null,
-                        icon: Icon(
-                          status == 'accepted'
-                              ? Icons.directions_boat_outlined
-                              : Icons.where_to_vote_outlined,
-                        ),
-                        label: Text(
-                          status == 'accepted'
-                              ? 'Đang di chuyển'
-                              : 'Xác nhận đã đến nơi',
-                        ),
-                      )
-                    else if (status == 'arrived')
+                    else if (status == 'accepted' ||
+                        status == 'travelling' ||
+                        status == 'arrived')
                       FilledButton.icon(
                         style: dispatchPrimary.copyWith(
                           backgroundColor: const WidgetStatePropertyAll(
@@ -1467,9 +1727,10 @@ class _DispatchDetailState extends State<DispatchDetail> {
             // 4. Kết quả cứu trợ & Bằng chứng
             if (current?['outcome'] != null ||
                 (current?['completionEvidence'] as List?)?.isNotEmpty == true ||
+                (current?['localPhotosBase64'] as List?)?.isNotEmpty == true ||
                 current?['feedback'] != null)
               _sectionCard(
-                title: 'Kết quả cứu trợ & Bằng chứng',
+                title: 'Kết quả cứu trợ & Ảnh đã chụp',
                 icon: Icons.verified_outlined,
                 iconColor: AppColors.success,
                 children: [
@@ -1507,19 +1768,25 @@ class _DispatchDetailState extends State<DispatchDetail> {
                         '${outcome['notes']}',
                       ),
                   ],
-                  if (current?['completionEvidence'] case final List compEv
-                      when compEv.isNotEmpty) ...[
+                  if ((current?['completionEvidence'] as List? ?? []).isNotEmpty ||
+                      (current?['localPhotosBase64'] as List? ?? []).isNotEmpty) ...[
                     const SizedBox(height: 8),
                     Wrap(
                       spacing: 10,
                       runSpacing: 10,
                       children: [
-                        for (final ev in compEv)
+                        for (final ev
+                            in (current?['completionEvidence'] as List? ?? []))
                           Column(
                             mainAxisSize: MainAxisSize.min,
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              RemoteEvidencePreview(id: ev['id'].toString()),
+                              ClipRRect(
+                                borderRadius: BorderRadius.circular(8),
+                                child: RemoteEvidencePreview(
+                                  id: ev['id'].toString(),
+                                ),
+                              ),
                               if (ev['capturedAt'] != null)
                                 Padding(
                                   padding: const EdgeInsets.only(top: 4),
@@ -1533,6 +1800,32 @@ class _DispatchDetailState extends State<DispatchDetail> {
                                   ),
                                 ),
                             ],
+                          ),
+                        for (final b64
+                            in (current?['localPhotosBase64'] as List? ?? []))
+                          Builder(
+                            builder: (_) {
+                              final bytes = base64Decode(b64.toString());
+                              return InkWell(
+                                onTap: () => showDialog<void>(
+                                  context: context,
+                                  builder: (ctx) => Dialog(
+                                    child: InteractiveViewer(
+                                      child: Image.memory(bytes),
+                                    ),
+                                  ),
+                                ),
+                                child: ClipRRect(
+                                  borderRadius: BorderRadius.circular(8),
+                                  child: Image.memory(
+                                    bytes,
+                                    width: 80,
+                                    height: 80,
+                                    fit: BoxFit.cover,
+                                  ),
+                                ),
+                              );
+                            },
                           ),
                       ],
                     ),
@@ -1794,16 +2087,25 @@ class _CompleteTaskSheetState extends State<_CompleteTaskSheet> {
           }
         }
       } catch (_) {}
-      final uploaded = await reliefRepository.uploadCompletionEvidence(
-        bytes,
-        capturedAt: DateTime.now().toUtc(),
-        latitude: lat,
-        longitude: lon,
-      );
-      if (!mounted) return;
-      setState(() {
-        _photos.add((id: uploaded['id'].toString(), bytes: bytes));
-      });
+      try {
+        final uploaded = await reliefRepository.uploadCompletionEvidence(
+          bytes,
+          capturedAt: DateTime.now().toUtc(),
+          latitude: lat,
+          longitude: lon,
+        );
+        if (!mounted) return;
+        setState(() {
+          _photos.add((id: uploaded['id'].toString(), bytes: bytes));
+        });
+      } on ApiFailure catch (e) {
+        if (!e.retryable) rethrow;
+        if (!mounted) return;
+        setState(() {
+          _photos.add((id: '', bytes: bytes));
+        });
+        message(context, 'Đã lưu ảnh tạm trên thiết bị (sẽ tải lên khi có mạng).');
+      }
     } catch (e) {
       if (mounted) message(context, e.toString());
     } finally {
@@ -1829,8 +2131,15 @@ class _CompleteTaskSheetState extends State<_CompleteTaskSheet> {
     if (_delivered.isNotEmpty) {
       payload['deliveredItems'] = _delivered;
     }
-    if (_photos.isNotEmpty) {
-      payload['evidenceIds'] = _photos.map((p) => p.id).toList();
+    final uploadedIds =
+        _photos.where((p) => p.id.isNotEmpty).map((p) => p.id).toList();
+    final localPhotos =
+        _photos.where((p) => p.id.isEmpty).map((p) => p.bytes).toList();
+    if (uploadedIds.isNotEmpty) {
+      payload['evidenceIds'] = uploadedIds;
+    }
+    if (localPhotos.isNotEmpty) {
+      payload['_localPhotos'] = localPhotos;
     }
     final notes = _notesCtrl.text.trim();
     if (notes.isNotEmpty) {

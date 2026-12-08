@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../../core/data/api_client.dart';
@@ -6,13 +8,13 @@ import '../../../core/data/relief_repository.dart';
 import '../../../core/data/vietnam_regions.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
-import '../../../core/widgets/app_button.dart';
 import '../../../core/widgets/app_header.dart';
 import '../../../core/widgets/sync_status.dart';
 import '../../../core/widgets/vietnam_map_widget.dart';
-import '../../dispatch/dispatch_screen.dart';
-import 'r13_rescue_navigation_route_screen.dart';
+import '../widgets/hazard_report_sheet.dart';
+import 'rescue_hazards_screen.dart';
 
+/// Tab Nhiệm vụ cứu trợ (gộp tìm/nhận đơn trực tuyến và tải bản đồ + đơn ngoại tuyến theo khu vực).
 class R17OfflineDownloadScreen extends StatefulWidget {
   final bool embedded;
   const R17OfflineDownloadScreen({super.key, this.embedded = false});
@@ -23,12 +25,20 @@ class R17OfflineDownloadScreen extends StatefulWidget {
 }
 
 class _R17OfflineDownloadScreenState extends State<R17OfflineDownloadScreen> {
-  bool _downloadingBundle = false;
-  bool _syncingOutbox = false;
+  final _searchCtrl = TextEditingController();
+
+  String _registeredProvince = vietnamProvinces.first;
+  String _selectedProvince = vietnamProvinces.first;
+  String _urgencyFilter = 'all'; // 'all' | 'sos' | 'high'
+  bool _online = true;
+  bool _loadingRequests = false;
   String? _downloadingProvince;
   double _downloadProgress = 0.0;
-  String _selectedProvince = vietnamProvinces.first;
+  String? _claimingId;
+
   List<DownloadedMapPack> _downloadedPacks = [];
+  List<Map<String, dynamic>> _onlineRequests = [];
+  int _remoteHazardCount = 0;
 
   @override
   void initState() {
@@ -40,6 +50,7 @@ class _R17OfflineDownloadScreenState extends State<R17OfflineDownloadScreen> {
   @override
   void dispose() {
     reliefRepository.removeListener(_onRepoChanged);
+    _searchCtrl.dispose();
     super.dispose();
   }
 
@@ -50,69 +61,140 @@ class _R17OfflineDownloadScreenState extends State<R17OfflineDownloadScreen> {
   Future<void> _initLoad() async {
     await reliefRepository.purgeExpiredRescueBundles(notify: false);
     await _loadLocalPacks();
+
+    // Ưu tiên khu vực đội đã đăng ký
+    String? teamProvince = reliefRepository.cachedMyTeam?['province']?.toString();
+    if (teamProvince == null || !vietnamProvinces.contains(teamProvince)) {
+      try {
+        final team = await reliefRepository.getMyTeam();
+        teamProvince = team['province']?.toString();
+      } catch (_) {}
+    }
+    if (mounted &&
+        teamProvince != null &&
+        vietnamProvinces.contains(teamProvince)) {
+      setState(() {
+        _registeredProvince = teamProvince!;
+        _selectedProvince = teamProvince;
+      });
+    }
+    await _loadAreaData();
   }
 
   Future<void> _loadLocalPacks() async {
     try {
       final list = await offlinePackStore.listDownloaded();
       if (mounted) setState(() => _downloadedPacks = list);
-    } catch (_) {
-      // Bỏ qua lỗi đọc thư mục trong môi trường test không có filesystem.
-    }
+    } catch (_) {}
   }
 
-  Future<void> _downloadBundle() async {
-    setState(() => _downloadingBundle = true);
+  Future<void> _loadAreaData() async {
+    setState(() => _loadingRequests = true);
     try {
-      final res = await reliefRepository.downloadRescueOfflineBundle();
-      if (!mounted) return;
-      final count = (res['tasks'] as List? ?? []).length;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Đã lưu $count nhiệm vụ để xem khi mất mạng.'),
-          backgroundColor: AppColors.primary,
-        ),
+      final params = <String, String>{
+        'mode': 'waiting',
+        'province': _selectedProvince,
+      };
+      final res = await reliefRepository.api.json(
+        'GET',
+        '/dispatch?${Uri(queryParameters: params).query}',
       );
+      final items = (res['items'] as List? ?? [])
+          .map((e) => Map<String, dynamic>.from(e as Map))
+          .toList();
+      var hazardCount = reliefRepository.hazardsForProvince(_selectedProvince).length;
+      try {
+        final overview = await reliefRepository.mapOverview(
+          province: _selectedProvince,
+        );
+        final remoteHaz = (overview['hazards'] as List? ?? []).length;
+        final localHaz = reliefRepository
+            .hazardsForProvince(_selectedProvince)
+            .where((h) => h['localOnly'] == true)
+            .length;
+        hazardCount = remoteHaz + localHaz;
+      } catch (_) {}
+      if (!mounted) return;
+      setState(() {
+        _online = true;
+        _onlineRequests = items;
+        _remoteHazardCount = hazardCount;
+      });
     } on ApiFailure catch (e) {
-      if (mounted) showFailure(context, e.message);
-    } catch (e) {
-      if (mounted) showFailure(context, 'Không tải được gói nhiệm vụ: $e');
+      if (!mounted) return;
+      if (e.retryable) {
+        setState(() {
+          _online = false;
+          _remoteHazardCount =
+              reliefRepository.hazardsForProvince(_selectedProvince).length;
+        });
+      } else {
+        showFailure(context, e.message);
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _online = false;
+          _remoteHazardCount =
+              reliefRepository.hazardsForProvince(_selectedProvince).length;
+        });
+      }
     } finally {
-      if (mounted) setState(() => _downloadingBundle = false);
+      if (mounted) setState(() => _loadingRequests = false);
     }
   }
 
-  Future<void> _downloadSelectedPack() async {
-    final bounds = vietnamProvinceBounds[_selectedProvince];
+  Future<void> _downloadArea(String province) async {
+    final bounds = vietnamProvinceBounds[province];
     if (bounds == null) {
       showFailure(context, 'Vui lòng chọn tỉnh/thành phố hợp lệ.');
       return;
     }
     setState(() {
-      _downloadingProvince = _selectedProvince;
-      _downloadProgress = 0.0;
+      _downloadingProvince = province;
+      _downloadProgress = 0.05;
     });
     try {
+      // 1. Tải bản đồ ngoại tuyến vùng tỉnh
       await offlinePackStore.downloadRegion(
-        province: _selectedProvince,
+        province: province,
         bounds: bounds,
         onProgress: (p) {
-          if (mounted) setState(() => _downloadProgress = p);
+          if (mounted) setState(() => _downloadProgress = (p * 0.8).clamp(0.05, 0.8));
         },
+      );
+      if (mounted) setState(() => _downloadProgress = 0.85);
+
+      // 2. Tải gói đơn cứu trợ khả dụng + cảnh báo nguy hiểm thuộc phạm vi tỉnh
+      final bundle = await reliefRepository.downloadRescueOfflineBundle(
+        province: province,
       );
       await _loadLocalPacks();
       if (!mounted) return;
+      final availableCount = (bundle['availableTasks'] as List? ?? []).length;
+      setState(() {
+        _online = true;
+        _selectedProvince = province;
+      });
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Đã tải xong bản đồ ngoại tuyến $_selectedProvince.'),
+          content: Text(
+            'Đã tải bản đồ và $availableCount đơn cứu trợ tại $province.',
+          ),
           backgroundColor: AppColors.primary,
         ),
       );
-    } catch (e) {
+      await _loadAreaData();
+    } on ApiFailure catch (e) {
+      if (mounted) {
+        if (e.retryable) setState(() => _online = false);
+        showFailure(context, e.message);
+      }
+    } catch (_) {
       if (mounted) {
         showFailure(
           context,
-          'Chưa tải được bản đồ ngoại tuyến ($e). Bạn cần mở kết nối mạng trong lúc tải.',
+          'Chưa tải được dữ liệu ngoại tuyến cho $province.',
         );
       }
     } finally {
@@ -123,6 +205,26 @@ class _R17OfflineDownloadScreenState extends State<R17OfflineDownloadScreen> {
         });
       }
     }
+  }
+
+  Future<void> _deleteArea(String province, String? packFilename) async {
+    if (!_online) return;
+    if (packFilename != null) {
+      await offlinePackStore.deletePack(packFilename);
+    } else {
+      for (final p in _downloadedPacks.where((e) => e.province == province)) {
+        await offlinePackStore.deletePack(p.filename);
+      }
+    }
+    await reliefRepository.clearRescueProvinceBundle(province);
+    await _loadLocalPacks();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Đã xóa bản đồ và dữ liệu đơn ngoại tuyến của $province.'),
+        backgroundColor: AppColors.primary,
+      ),
+    );
   }
 
   void _previewDownloadedPack(DownloadedMapPack pack) {
@@ -149,416 +251,322 @@ class _R17OfflineDownloadScreenState extends State<R17OfflineDownloadScreen> {
     );
   }
 
-  Future<void> _deletePack(String filename) async {
-    await offlinePackStore.deletePack(filename);
-    await _loadLocalPacks();
-  }
-
-  Future<void> _enqueueOfflineProgress(
-    Map<String, dynamic> task,
-    String nextProgress,
-  ) async {
+  Future<void> _claimRequest(Map<String, dynamic> item) async {
+    final id = item['id']?.toString() ?? '';
+    if (id.isEmpty || _claimingId != null) return;
+    setState(() => _claimingId = id);
     try {
+      final rev = (item['revision'] as num?)?.toInt() ?? 1;
       final res = await reliefRepository.queueRescueAction(
-        task['id'].toString(),
-        (task['revision'] as num?)?.toInt() ?? 1,
-        {'action': 'progress', 'progress': nextProgress},
+        id,
+        rev,
+        {'action': 'claim'},
+        taskSnapshot: item,
       );
       if (!mounted) return;
       final queued = res['queued'] == true;
+      setState(() {
+        _onlineRequests.removeWhere((e) => e['id']?.toString() == id);
+      });
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
             queued
-                ? 'Đã lưu tạm. Sẽ tự gửi khi có mạng.'
-                : 'Đã cập nhật trạng thái nhiệm vụ.',
+                ? 'Đã tiếp nhận nhiệm vụ (chờ đồng bộ).'
+                : 'Đã tiếp nhận nhiệm vụ.',
           ),
           backgroundColor: AppColors.primary,
         ),
       );
-    } on ApiFailure catch (e) {
-      if (mounted) showFailure(context, e.message);
-    }
-  }
-
-  Future<void> _syncNow() async {
-    setState(() => _syncingOutbox = true);
-    try {
-      await reliefRepository.flushRescueOutbox();
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Đã đồng bộ dữ liệu.'),
-          backgroundColor: AppColors.primary,
-        ),
-      );
+      if (!queued) {
+        unawaited(
+          reliefRepository
+              .downloadRescueOfflineBundle(province: _selectedProvince)
+              .catchError((_) => <String, dynamic>{}),
+        );
+      }
     } on ApiFailure catch (e) {
       if (mounted) showFailure(context, e.message);
     } finally {
-      if (mounted) setState(() => _syncingOutbox = false);
+      if (mounted) setState(() => _claimingId = null);
     }
   }
 
-  Future<void> _openTaskDetail(Map<String, dynamic> task) async {
-    await Navigator.of(context).push<void>(
-      MaterialPageRoute(
-        builder: (_) => DispatchDetail(
-          item: task,
-          mode: 'assigned',
-          initialOfflineData: task,
-        ),
-      ),
-    );
-    if (mounted) setState(() {});
+  DownloadedMapPack? _packForProvince(String province) {
+    for (final p in _downloadedPacks) {
+      if (p.province == province) return p;
+    }
+    return null;
   }
 
-  void _openNavigation({Map<String, dynamic>? task}) {
-    final openTasks = reliefRepository.rescueOfflineTasks.where((t) {
-      final status = (t['status'] ?? '').toString();
-      final stage = (t['stage'] ?? '').toString();
-      return status != 'completed' &&
-          status != 'cancelled' &&
-          stage != 'completed' &&
-          stage != 'cancelled';
+  bool _isProvinceDownloaded(String province) {
+    return _packForProvince(province) != null ||
+        reliefRepository.rescueProvinceBundles.containsKey(province);
+  }
+
+  List<String> _downloadedProvinces() {
+    final set = <String>{
+      for (final p in _downloadedPacks)
+        if (p.province.isNotEmpty) p.province,
+      ...reliefRepository.rescueProvinceBundles.keys,
+    };
+    final list = set.toList()..sort();
+    return list;
+  }
+
+  String _formatSize(int bytes) {
+    if (bytes >= 1024 * 1024) {
+      return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+    }
+    if (bytes > 0) {
+      return '${(bytes / 1024).toStringAsFixed(0)} KB';
+    }
+    return 'Đã lưu';
+  }
+
+  List<Map<String, dynamic>> _filteredRequests() {
+    final base = _online
+        ? _onlineRequests
+        : reliefRepository.availableOfflineTasksForProvince(_selectedProvince);
+    final q = _searchCtrl.text.trim().toLowerCase();
+    return base.where((item) {
+      final isSos =
+          item['isEmergency'] == true || item['data']?['isEmergency'] == true;
+      final urgency = (item['urgency'] ?? '').toString();
+      if (_urgencyFilter == 'sos' && !isSos) return false;
+      if (_urgencyFilter == 'high' &&
+          !isSos &&
+          urgency != 'Khẩn cấp' &&
+          urgency != 'Cao') {
+        return false;
+      }
+      if (q.isEmpty) return true;
+      final addr =
+          (item['data']?['address'] ?? item['region'] ?? '').toString().toLowerCase();
+      final name = (item['contact']?['name'] ?? '').toString().toLowerCase();
+      final types = (item['types'] as List? ?? []).join(' ').toLowerCase();
+      return addr.contains(q) || name.contains(q) || types.contains(q);
     }).toList();
-    final firstTask = task ?? openTasks.firstOrNull;
-    final loc = firstTask?['location'] as Map?;
-    final data = firstTask?['data'] as Map?;
-    final packPath = _downloadedPacks.isNotEmpty &&
-            _downloadedPacks.first.path.endsWith('.pmtiles')
-        ? _downloadedPacks.first.path
-        : null;
-    Navigator.of(context).push(
-      MaterialPageRoute(
-        builder: (_) => R13RescueNavigationRouteScreen(
-          taskId: firstTask?['id']?.toString() ?? '',
-          address: (data?['address'] ?? firstTask?['region'] ?? '').toString(),
-          targetLat: (loc?['latitude'] as num?)?.toDouble(),
-          targetLon: (loc?['longitude'] as num?)?.toDouble(),
-          offlinePmtilesPath: packPath,
-          tasks: openTasks,
-        ),
-      ),
-    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final tasks = reliefRepository.rescueOfflineTasks.where((t) {
-      final status = (t['status'] ?? '').toString();
-      final stage = (t['stage'] ?? '').toString();
-      return status != 'completed' &&
-          status != 'cancelled' &&
-          stage != 'completed' &&
-          stage != 'cancelled';
-    }).toList();
-    final outbox = reliefRepository.rescueOutbox;
+    final regPack = _packForProvince(_registeredProvince);
+    final regDownloaded = _isProvinceDownloaded(_registeredProvince);
+    final selectedDownloaded = _isProvinceDownloaded(_selectedProvince);
+    final downloadedProvs = _downloadedProvinces();
+    final requests = _filteredRequests();
     final conflicts = reliefRepository.rescueConflicts;
-    final totalPeople = tasks.fold<int>(
-      0,
-      (sum, item) => sum + ((item['people'] as num?)?.toInt() ?? 0),
-    );
+    final hazardCount = _online
+        ? _remoteHazardCount
+        : reliefRepository.hazardsForProvince(_selectedProvince).length;
 
     return Scaffold(
       backgroundColor: AppColors.canvas,
       appBar: AppHeader(
-        title: 'Ngoại tuyến & Bản đồ 34 tỉnh',
+        title: 'Nhiệm vụ cứu trợ',
         showBackButton: !widget.embedded,
+        actions: [
+          Container(
+            margin: const EdgeInsets.only(right: 4),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+            decoration: BoxDecoration(
+              color: _online
+                  ? AppColors.successContainer
+                  : AppColors.dangerContainer,
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: Text(
+              _online ? 'Trực tuyến' : 'Ngoại tuyến',
+              style: AppTypography.secondary.copyWith(
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                color: _online ? AppColors.success : AppColors.danger,
+              ),
+            ),
+          ),
+          IconButton(
+            tooltip: 'Tải lại',
+            onPressed: _loadingRequests ? null : _loadAreaData,
+            icon: const Icon(Icons.refresh),
+          ),
+        ],
+      ),
+      floatingActionButton: FloatingActionButton.extended(
+        heroTag: 'fab_hazard_missions',
+        backgroundColor: AppColors.danger,
+        foregroundColor: Colors.white,
+        onPressed: () async {
+          final reported = await showHazardReportSheet(
+            context,
+            initialProvince: _selectedProvince,
+          );
+          if (reported && mounted) await _loadAreaData();
+        },
+        icon: const Icon(Icons.warning_amber_rounded),
+        label: const Text('Báo nguy hiểm'),
       ),
       body: SafeArea(
-        child: Column(
-          children: [
-            Expanded(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.all(16),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    // Tải gói nhiệm vụ & cảnh báo
-                    AppButton(
-                      text: 'Tải gói nhiệm vụ & cảnh báo ngoại tuyến',
-                      icon: Icons.cloud_download,
-                      isLoading: _downloadingBundle,
-                      onPressed: _downloadBundle,
-                    ),
-                    const SizedBox(height: 6),
+        child: RefreshIndicator(
+          onRefresh: _loadAreaData,
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 92),
+            children: [
+              // 1. Tải bản đồ ngoại tuyến khu vực hoạt động
+              Material(
+                color: AppColors.surface,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  side: const BorderSide(color: AppColors.borderSubtle),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
                     Text(
-                      'Liên hệ người dân chỉ lưu tạm tối đa 24 giờ và tự xóa khi hoàn thành hoặc đăng xuất.',
-                      style: AppTypography.secondary.copyWith(fontSize: 12),
+                      'Bản đồ ngoại tuyến khu vực hoạt động',
+                      style: AppTypography.sectionTitle,
                     ),
-                    if (tasks.isNotEmpty) ...[
-                      const SizedBox(height: 4),
-                      Align(
-                        alignment: Alignment.centerRight,
-                        child: TextButton.icon(
-                          onPressed: () =>
-                              reliefRepository.clearAllRescueBundlePii(),
-                          icon: const Icon(Icons.delete_sweep_outlined, size: 18),
-                          label: const Text('Xóa dữ liệu liên hệ đã lưu'),
-                        ),
-                      ),
-                    ],
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 10),
 
-                    // Tóm tắt nhiệm vụ ngoại tuyến
+                    // Khu vực đội đăng ký (ưu tiên đề xuất)
                     Container(
                       padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
-                        color: AppColors.surface,
+                        color: AppColors.primaryContainer,
                         borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: AppColors.borderSubtle),
-                      ),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceAround,
-                        children: [
-                          _stat('Nhiệm vụ', '${tasks.length}'),
-                          _stat('Số người', '$totalPeople'),
-                          _stat('Chờ đồng bộ', '${outbox.length}'),
-                          _stat('Xung đột', '${conflicts.length}'),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-
-                    // Xung đột đồng bộ cần chú ý (US-079)
-                    if (conflicts.isNotEmpty) ...[
-                      Text(
-                        'Xung đột đồng bộ ngoại tuyến (${conflicts.length})',
-                        style: AppTypography.sectionTitle.copyWith(
-                          color: AppColors.danger,
+                        border: Border.all(
+                          color: AppColors.primary.withValues(alpha: 0.35),
                         ),
                       ),
-                      const SizedBox(height: 8),
-                      for (final c in conflicts)
-                        Container(
-                          margin: const EdgeInsets.only(bottom: 10),
-                          padding: const EdgeInsets.all(12),
-                          decoration: BoxDecoration(
-                            color: AppColors.dangerContainer,
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(color: AppColors.danger),
-                          ),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                'Thao tác ${c['action']} bị xung đột',
-                                style: AppTypography.cardTitle.copyWith(
-                                  color: AppColors.danger,
-                                ),
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                (c['conflictReason'] ?? c['message'] ?? '')
-                                    .toString(),
-                                style: AppTypography.body,
-                              ),
-                              const SizedBox(height: 6),
-                              Align(
-                                alignment: Alignment.centerRight,
-                                child: TextButton(
-                                  onPressed: () => reliefRepository
-                                      .dismissRescueConflict(c['id'].toString()),
-                                  child: const Text('Đã xem & gỡ thông báo'),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      const SizedBox(height: 12),
-                    ],
-
-                    // Thao tác đang chờ mạng
-                    if (outbox.isNotEmpty) ...[
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
                           Text(
-                            'Thao tác chờ đồng bộ (${outbox.length})',
-                            style: AppTypography.sectionTitle,
-                          ),
-                          TextButton.icon(
-                            onPressed: _syncingOutbox ? null : _syncNow,
-                            icon: const Icon(Icons.sync),
-                            label: const Text('Đồng bộ ngay'),
-                          ),
-                        ],
-                      ),
-                      for (final op in outbox)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 6),
-                          child: Text(
-                            '• #${op['seq']} • ${op['command']?['action']} (${op['taskId']})',
-                            style: AppTypography.secondary,
-                          ),
-                        ),
-                      const SizedBox(height: 12),
-                    ],
-
-                    // Danh sách nhiệm vụ ngoại tuyến
-                    Text(
-                      'Nhiệm vụ đã lưu ngoại tuyến (${tasks.length})',
-                      style: AppTypography.sectionTitle,
-                    ),
-                    const SizedBox(height: 8),
-                    if (tasks.isEmpty)
-                      Container(
-                        padding: const EdgeInsets.all(14),
-                        decoration: BoxDecoration(
-                          color: AppColors.surface,
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(color: AppColors.borderSubtle),
-                        ),
-                        child: Text(
-                          'Chưa có nhiệm vụ được lưu ngoại tuyến. Bấm nút tải gói khi còn mạng để chuẩn bị vào vùng mất sóng.',
-                          style: AppTypography.secondary,
-                        ),
-                      ),
-                    for (final item in tasks)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 10),
-                        child: Material(
-                          color: AppColors.surface,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
-                            side: BorderSide(
-                              color:
-                                  (item['isEmergency'] == true ||
-                                      item['data']?['isEmergency'] == true)
-                                  ? const Color(0xFFDC2626)
-                                  : AppColors.borderSubtle,
-                              width:
-                                  (item['isEmergency'] == true ||
-                                      item['data']?['isEmergency'] == true)
-                                  ? 1.5
-                                  : 1.0,
+                            'KHU VỰC ĐỘI ĐĂNG KÝ (ĐỀ XUẤT)',
+                            style: AppTypography.secondary.copyWith(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.primaryDark,
                             ),
                           ),
-                          child: InkWell(
-                            borderRadius: BorderRadius.circular(12),
-                            onTap: () => _openTaskDetail(item),
-                            child: Padding(
-                              padding: const EdgeInsets.all(14),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  if (item['isEmergency'] == true ||
-                                      item['data']?['isEmergency'] == true) ...[
-                                    Container(
-                                      margin: const EdgeInsets.only(bottom: 6),
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 8,
-                                        vertical: 2,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: const Color(0xFFDC2626),
-                                        borderRadius: BorderRadius.circular(4),
-                                      ),
-                                      child: const Text(
-                                        'SOS KHẨN CẤP',
-                                        style: TextStyle(
-                                          color: Colors.white,
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.bold,
-                                        ),
-                                      ),
+                          const SizedBox(height: 2),
+                          Text(
+                            _registeredProvince,
+                            style: AppTypography.cardTitle,
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            regDownloaded
+                                ? 'Đã tải ${regPack != null ? _formatSize(regPack.sizeBytes) : ''} • ${reliefRepository.availableOfflineTasksForProvince(_registeredProvince).length} đơn khả dụng'
+                                : 'Chưa tải dữ liệu ngoại tuyến',
+                            style: AppTypography.secondary.copyWith(
+                              color: AppColors.primaryDark,
+                              fontSize: 12,
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          if (regDownloaded)
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: OutlinedButton(
+                                    onPressed:
+                                        !_online || _downloadingProvince != null
+                                        ? null
+                                        : () => _downloadArea(_registeredProvince),
+                                    child: const Text('Cập nhật'),
+                                  ),
+                                ),
+                                if (_online) ...[
+                                  const SizedBox(width: 8),
+                                  OutlinedButton.icon(
+                                    style: OutlinedButton.styleFrom(
+                                      foregroundColor: AppColors.danger,
                                     ),
-                                  ],
-                                  Text(
-                                    '${item['urgency']} • ${item['people']} người • ${(statuses[item['status']] ?? item['status'] ?? '')}',
-                                    style: AppTypography.cardTitle,
-                                  ),
-                                  const SizedBox(height: 4),
-                                  Text(
-                                    '${item['contact']?['name'] ?? ''} • SĐT: ${item['contact']?['phone'] ?? ''}',
-                                    style: AppTypography.bodyMedium,
-                                  ),
-                                  Text(
-                                    (item['data']?['address'] ??
-                                            item['region'] ??
-                                            '')
-                                        .toString(),
-                                    style: AppTypography.secondary,
-                                  ),
-                                  const SizedBox(height: 8),
-                                  Wrap(
-                                    spacing: 8,
-                                    runSpacing: 6,
-                                    children: [
-                                      OutlinedButton.icon(
-                                        onPressed: () => _openTaskDetail(item),
-                                        icon: const Icon(
-                                          Icons.info_outline,
-                                          size: 18,
-                                        ),
-                                        label: const Text('Xem chi tiết'),
-                                      ),
-                                      if (item['status'] == 'accepted')
-                                        OutlinedButton(
-                                          onPressed: () =>
-                                              _enqueueOfflineProgress(
-                                                item,
-                                                'travelling',
-                                              ),
-                                          child: const Text('Đang di chuyển'),
-                                        ),
-                                      if (item['status'] == 'travelling')
-                                        OutlinedButton(
-                                          onPressed: () =>
-                                              _enqueueOfflineProgress(
-                                                item,
-                                                'arrived',
-                                              ),
-                                          child: const Text('Đã đến nơi'),
-                                        ),
-                                      TextButton.icon(
-                                        onPressed: () =>
-                                            _openNavigation(task: item),
-                                        icon: const Icon(
-                                          Icons.navigation,
-                                          size: 18,
-                                        ),
-                                        label: const Text('Chỉ đường'),
-                                      ),
-                                    ],
+                                    onPressed: () => _deleteArea(
+                                      _registeredProvince,
+                                      regPack?.filename,
+                                    ),
+                                    icon: const Icon(
+                                      Icons.delete_outline,
+                                      size: 18,
+                                    ),
+                                    label: const Text('Xóa'),
                                   ),
                                 ],
-                              ),
+                              ],
+                            )
+                          else
+                            FilledButton(
+                              onPressed:
+                                  !_online || _downloadingProvince != null
+                                  ? null
+                                  : () => _downloadArea(_registeredProvince),
+                              child: const Text('Tải khu vực'),
                             ),
+                          if (_downloadingProvince == _registeredProvince) ...[
+                            const SizedBox(height: 8),
+                            LinearProgressIndicator(value: _downloadProgress),
+                            const SizedBox(height: 4),
+                            Text(
+                              'Đang tải $_registeredProvince... ${(_downloadProgress * 100).round()}%',
+                              style: AppTypography.secondary.copyWith(fontSize: 12),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+
+                    // Chọn khu vực khác
+                    Text('Chọn khu vực khác', style: AppTypography.secondaryMedium),
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: DropdownButtonFormField<String>(
+                            initialValue: _selectedProvince,
+                            isExpanded: true,
+                            items: vietnamProvinces
+                                .map(
+                                  (p) => DropdownMenuItem(
+                                    value: p,
+                                    child: Text(
+                                      p == _registeredProvince
+                                          ? '$p (Đã đăng ký)'
+                                          : p,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                )
+                                .toList(),
+                            onChanged: _downloadingProvince != null
+                                ? null
+                                : (v) {
+                                    if (v != null && v != _selectedProvince) {
+                                      setState(() => _selectedProvince = v);
+                                      _loadAreaData();
+                                    }
+                                  },
                           ),
                         ),
-                      ),
-                    const SizedBox(height: 16),
-
-                    // Tải bản đồ ngoại tuyến 34 tỉnh/TP qua MapLibre OfflineRegion (US-078)
-                    Text(
-                      'Bản đồ ngoại tuyến 34 tỉnh/TP',
-                      style: AppTypography.sectionTitle,
-                    ),
-                    const SizedBox(height: 8),
-                    DropdownButtonFormField<String>(
-                      initialValue: _selectedProvince,
-                      isExpanded: true,
-                      decoration: const InputDecoration(
-                        labelText: 'Chọn tỉnh/thành phố cần tải',
-                      ),
-                      items: vietnamProvinces
-                          .map(
-                            (p) => DropdownMenuItem(
-                              value: p,
-                              child: Text(p, overflow: TextOverflow.ellipsis),
+                        if (_selectedProvince != _registeredProvince) ...[
+                          const SizedBox(width: 8),
+                          FilledButton.tonal(
+                            onPressed: !_online || _downloadingProvince != null
+                                ? null
+                                : () => _downloadArea(_selectedProvince),
+                            child: Text(
+                              selectedDownloaded ? 'Cập nhật' : 'Tải về',
                             ),
-                          )
-                          .toList(),
-                      onChanged: _downloadingProvince != null
-                          ? null
-                          : (v) {
-                              if (v != null) {
-                                setState(() => _selectedProvince = v);
-                              }
-                            },
+                          ),
+                        ],
+                      ],
                     ),
-                    if (_downloadingProvince != null) ...[
+                    if (_downloadingProvince != null &&
+                        _downloadingProvince != _registeredProvince) ...[
                       const SizedBox(height: 8),
                       LinearProgressIndicator(value: _downloadProgress),
                       const SizedBox(height: 4),
@@ -567,87 +575,351 @@ class _R17OfflineDownloadScreenState extends State<R17OfflineDownloadScreen> {
                         style: AppTypography.secondary.copyWith(fontSize: 12),
                       ),
                     ],
-                    const SizedBox(height: 8),
-                    AppButton(
-                      text: _downloadingProvince != null
-                          ? 'Đang tải $_downloadingProvince (${(_downloadProgress * 100).round()}%)...'
-                          : 'Tải gói bản đồ tỉnh đã chọn',
-                      icon: Icons.map_outlined,
-                      variant: AppButtonVariant.secondary,
-                      isLoading: _downloadingProvince != null,
-                      onPressed: _downloadingProvince != null
-                          ? null
-                          : _downloadSelectedPack,
-                    ),
-                    const SizedBox(height: 10),
-                    for (final pack in _downloadedPacks)
-                      Material(
-                        color: AppColors.surface,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
-                          side: const BorderSide(color: AppColors.borderSubtle),
+
+                    // Danh sách khu vực đã tải
+                    if (downloadedProvs.isNotEmpty) ...[
+                      const Divider(height: 20),
+                      Text(
+                        'Khu vực đã tải (${downloadedProvs.length})',
+                        style: AppTypography.secondaryMedium,
+                      ),
+                      const SizedBox(height: 4),
+                      for (final prov in downloadedProvs) ...[
+                        Builder(
+                          builder: (_) {
+                            final pack = _packForProvince(prov);
+                            final availCount = reliefRepository
+                                .availableOfflineTasksForProvince(prov)
+                                .length;
+                            final isSelected = prov == _selectedProvince;
+                            return ListTile(
+                              contentPadding: EdgeInsets.zero,
+                              dense: true,
+                              onTap: () {
+                                setState(() => _selectedProvince = prov);
+                                _loadAreaData();
+                              },
+                              title: Text(
+                                isSelected ? '$prov • Đang xem' : prov,
+                                style: AppTypography.bodyMedium.copyWith(
+                                  color: isSelected
+                                      ? AppColors.primary
+                                      : AppColors.textPrimary,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              subtitle: Text(
+                                '${pack != null ? _formatSize(pack.sizeBytes) : 'Đã lưu'} • $availCount đơn khả dụng',
+                                style: AppTypography.secondary.copyWith(fontSize: 12),
+                              ),
+                              trailing: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (pack != null)
+                                    IconButton(
+                                      tooltip: 'Xem bản đồ đã tải',
+                                      icon: const Icon(Icons.visibility_outlined),
+                                      onPressed: () => _previewDownloadedPack(pack),
+                                    ),
+                                  if (_online)
+                                    IconButton(
+                                      tooltip: 'Xóa gói khu vực',
+                                      color: AppColors.danger,
+                                      icon: const Icon(Icons.delete_outline),
+                                      onPressed: () =>
+                                          _deleteArea(prov, pack?.filename),
+                                    ),
+                                ],
+                              ),
+                            );
+                          },
                         ),
-                        child: ListTile(
-                          leading: const Icon(
-                            Icons.offline_pin_outlined,
-                            color: AppColors.primary,
-                          ),
-                          title: Text(
-                            pack.province.isNotEmpty
-                                ? pack.province
-                                : pack.filename,
-                          ),
-                          subtitle: Text(
-                            pack.sizeBytes >= 1024 * 1024
-                                ? '${(pack.sizeBytes / (1024 * 1024)).toStringAsFixed(1)} MB'
-                                : '${(pack.sizeBytes / 1024).toStringAsFixed(1)} KB',
-                          ),
-                          trailing: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              IconButton(
-                                tooltip: 'Xem bản đồ đã tải',
-                                icon: const Icon(Icons.visibility_outlined),
-                                onPressed: () => _previewDownloadedPack(pack),
-                              ),
-                              IconButton(
-                                tooltip: 'Xóa gói bản đồ',
-                                icon: const Icon(Icons.delete_outline),
-                                onPressed: () => _deletePack(pack.filename),
-                              ),
-                            ],
+                      ],
+                    ],
+                  ],
+                ),
+                ),
+              ),
+              const SizedBox(height: 12),
+
+              // 2. Thanh xem điểm nguy hiểm của khu vực (không cần nhận đơn trước)
+              InkWell(
+                borderRadius: BorderRadius.circular(12),
+                onTap: () async {
+                  await Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) =>
+                          RescueHazardsScreen(province: _selectedProvince),
+                    ),
+                  );
+                  if (mounted) _loadAreaData();
+                },
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 12,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AppColors.warningContainer,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: AppColors.warningBorder),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(
+                        Icons.warning_amber_rounded,
+                        color: AppColors.warning,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          '$hazardCount điểm nguy hiểm tại $_selectedProvince',
+                          style: AppTypography.bodyMedium.copyWith(
+                            color: AppColors.warning,
+                            fontWeight: FontWeight.w700,
                           ),
                         ),
                       ),
-                  ],
+                      const Icon(Icons.chevron_right, color: AppColors.warning),
+                    ],
+                  ),
                 ),
               ),
-            ),
+              const SizedBox(height: 14),
 
-            Container(
-              padding: const EdgeInsets.all(16),
-              decoration: const BoxDecoration(
-                color: AppColors.surface,
-                border: Border(top: BorderSide(color: AppColors.borderSubtle)),
+              // Xung đột đồng bộ (nếu có)
+              if (conflicts.isNotEmpty) ...[
+                for (final c in conflicts)
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 10),
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: AppColors.dangerContainer,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: AppColors.danger),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Xung đột đồng bộ',
+                          style: AppTypography.cardTitle.copyWith(
+                            color: AppColors.danger,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          (c['conflictReason'] ?? c['message'] ?? '').toString(),
+                          style: AppTypography.body,
+                        ),
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: TextButton(
+                            onPressed: () => reliefRepository
+                                .dismissRescueConflict(c['id'].toString()),
+                            child: const Text('Đã xem'),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+
+              // 3. Danh sách đơn cần trợ giúp trong khu vực đang chọn
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Đơn cần trợ giúp • $_selectedProvince',
+                      style: AppTypography.sectionTitle,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  Text('${requests.length} đơn', style: AppTypography.secondary),
+                ],
               ),
-              child: AppButton(
-                text: 'Mở bản đồ dẫn đường',
-                icon: Icons.navigation,
-                onPressed: () => _openNavigation(),
-              ),
-            ),
-          ],
+              const SizedBox(height: 8),
+
+              if (_loadingRequests)
+                const Padding(
+                  padding: EdgeInsets.only(bottom: 8),
+                  child: LinearProgressIndicator(),
+                ),
+
+              if (!_online && !selectedDownloaded)
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: AppColors.warningContainer,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: AppColors.warningBorder),
+                  ),
+                  child: Text(
+                    downloadedProvs.isEmpty
+                        ? 'Chưa tải dữ liệu ngoại tuyến cho khu vực nào.'
+                        : 'Chưa tải dữ liệu ngoại tuyến cho $_selectedProvince. Chọn khu vực đã tải ở phía trên để xem đơn khả dụng.',
+                    style: AppTypography.body.copyWith(color: AppColors.warning),
+                  ),
+                )
+              else ...[
+                TextField(
+                  controller: _searchCtrl,
+                  decoration: const InputDecoration(
+                    hintText: 'Tìm theo địa chỉ, nhu cầu...',
+                    prefixIcon: Icon(Icons.search, size: 20),
+                    isDense: true,
+                  ),
+                  onChanged: (_) => setState(() {}),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    ChoiceChip(
+                      label: const Text('Tất cả'),
+                      selected: _urgencyFilter == 'all',
+                      onSelected: (_) => setState(() => _urgencyFilter = 'all'),
+                    ),
+                    ChoiceChip(
+                      label: const Text('SOS'),
+                      selected: _urgencyFilter == 'sos',
+                      onSelected: (_) => setState(() => _urgencyFilter = 'sos'),
+                    ),
+                    ChoiceChip(
+                      label: const Text('Khẩn cấp / Cao'),
+                      selected: _urgencyFilter == 'high',
+                      onSelected: (_) =>
+                          setState(() => _urgencyFilter = 'high'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                if (requests.isEmpty)
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: AppColors.surface,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: AppColors.borderSubtle),
+                    ),
+                    child: Text(
+                      'Không có đơn cần trợ giúp nào tại $_selectedProvince.',
+                      style: AppTypography.secondary,
+                    ),
+                  ),
+                for (final item in requests) _buildAvailableRequestCard(item),
+              ],
+            ],
+          ),
         ),
       ),
     );
   }
 
-  Widget _stat(String label, String value) {
-    return Column(
-      children: [
-        Text(value, style: AppTypography.cardTitle.copyWith(fontSize: 18)),
-        Text(label, style: AppTypography.secondary.copyWith(fontSize: 12)),
-      ],
+  Widget _buildAvailableRequestCard(Map<String, dynamic> item) {
+    final isSos =
+        item['isEmergency'] == true || item['data']?['isEmergency'] == true;
+    final id = item['id']?.toString() ?? '';
+    final types = (item['types'] as List? ?? []).join(', ');
+    final address =
+        (item['data']?['address'] ?? item['region'] ?? '').toString();
+    final contactName = (item['contact']?['name'] ?? '').toString();
+    final people = (item['people'] ?? item['data']?['people'] ?? 1).toString();
+    final urgency = (item['urgency'] ?? '').toString();
+    final claiming = _claimingId == id;
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: isSos ? const Color(0xFFDC2626) : AppColors.borderSubtle,
+          width: isSos ? 1.5 : 1.0,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              if (isSos) ...[
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFDC2626),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: const Text(
+                    'SOS',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+              ],
+              if (urgency.isNotEmpty)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AppColors.warningContainer,
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Text(
+                    urgency,
+                    style: AppTypography.secondary.copyWith(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.warning,
+                    ),
+                  ),
+                ),
+              const Spacer(),
+              Text('$people người', style: AppTypography.secondary),
+            ],
+          ),
+          const SizedBox(height: 6),
+          if (contactName.isNotEmpty)
+            Text(contactName, style: AppTypography.cardTitle),
+          if (address.isNotEmpty)
+            Text(address, style: AppTypography.body),
+          if (types.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Text(types, style: AppTypography.secondary),
+            ),
+          const SizedBox(height: 10),
+          // Đơn chưa nhận: chỉ có nút Nhận nhiệm vụ (không có nút Chỉ đường)
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              onPressed: claiming ? null : () => _claimRequest(item),
+              icon: claiming
+                  ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                  : const Icon(Icons.handshake_outlined, size: 18),
+              label: const Text('Nhận nhiệm vụ'),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

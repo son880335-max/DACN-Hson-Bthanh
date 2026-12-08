@@ -8,6 +8,7 @@ import { ApiError } from '../common/errors.js';
 import { Operations } from '../common/operations.js';
 import { PushService } from '../common/push.service.js';
 import { BoundedRateMap } from '../common/rate-limit-map.js';
+import { provinceShortName, vietnamProvinceBounds, vietnamProvinces } from '../common/vietnam-regions.js';
 import { getRescueOfflineBundle, reportOfflineConflict } from './offline-conflicts.js';
 
 const id = z.uuid();
@@ -41,6 +42,7 @@ const query = z.object({
   mode:modes,before:id.optional(),search:z.string().trim().max(160).optional(),
   status:z.enum(['waiting','accepted','travelling','arrived','completed','cancelled','invalid']).optional(),
   type:z.string().trim().min(1).max(60).optional(),urgency:z.string().trim().min(1).max(40).optional(),
+  province:z.preprocess(v => (typeof v === 'string' && v.trim() === '' ? undefined : v), z.enum(vietnamProvinces).optional()),
   lat:z.coerce.number().min(-90).max(90).optional(),lon:z.coerce.number().min(-180).max(180).optional(),
   km:z.coerce.number().refine((val): val is typeof allowedKm[number] => (allowedKm as readonly number[]).includes(val), {
     message: 'Khoảng cách km chỉ nhận một trong các giá trị: 1, 3, 5, 10, 20, 50.',
@@ -97,6 +99,8 @@ export function dispatchController(db: Database, auth: AuthService, operations: 
       const distSelect = `6371*2*asin(sqrt(least(1.0,power(sin(radians(${visLat}-$6::double precision)/2),2)
          +cos(radians($6::double precision))*cos(radians(${visLat}))*power(sin(radians(${visLon}-$7::double precision)/2),2))))`;
 
+      const provBounds = f.province ? vietnamProvinceBounds[f.province] : null;
+      const provShort = f.province ? provinceShortName(f.province) : null;
       const result=await db.pool.query(`
         WITH visible AS (${projection}, LATERAL (SELECT ${distance} AS km) d
          WHERE ($3::uuid IS NULL OR EXISTS (
@@ -123,7 +127,12 @@ export function dispatchController(db: Database, auth: AuthService, operations: 
           ELSE true END
          AND ($4::text IS NULL OR (r.data->'types') ? $4)
          AND ($5::text IS NULL OR r.data->>'urgency'=$5)
-         AND ($8::double precision IS NULL OR d.km <= $8))
+         AND ($8::double precision IS NULL OR d.km <= $8)
+         AND ($11::text IS NULL OR (
+           (r.latitude BETWEEN $12::double precision AND $13::double precision
+            AND r.longitude BETWEEN $14::double precision AND $15::double precision)
+           OR strpos(lower(coalesce(r.data->>'address','')), lower($11)) > 0
+         )))
         SELECT visible.*,CASE WHEN $6::double precision IS NULL OR $7::double precision IS NULL
           THEN NULL ELSE ${distSelect} END km
         FROM visible WHERE ($9::text IS NULL OR status=$9)
@@ -133,7 +142,10 @@ export function dispatchController(db: Database, auth: AuthService, operations: 
           visible.created_at DESC,
           visible.id DESC
         LIMIT 31`,
-        [f.mode,actor.id,f.before??null,f.type??null,f.urgency??null,f.lat??null,f.lon??null,f.km??null,f.status??null,f.search||null]);
+        [
+          f.mode,actor.id,f.before??null,f.type??null,f.urgency??null,f.lat??null,f.lon??null,f.km??null,f.status??null,f.search||null,
+          provShort, provBounds?.minLat ?? null, provBounds?.maxLat ?? null, provBounds?.minLon ?? null, provBounds?.maxLon ?? null,
+        ]);
       const rows=result.rows.slice(0,30);
       return {items:rows.map(r=>card(r,f.mode==='waiting',f.mode==='history')),nextCursor:result.rows.length>30?rows.at(-1).id:null};
     }
@@ -149,9 +161,9 @@ export function dispatchController(db: Database, auth: AuthService, operations: 
     }
 
     @Get('offline-bundle')
-    async offlineBundle(@Headers('authorization') token: string) {
+    async offlineBundle(@Headers('authorization') token: string, @Query('province') province?: string) {
       const actor = await auth.authenticate(token);
-      return getRescueOfflineBundle(db, actor);
+      return getRescueOfflineBundle(db, actor, province);
     }
 
     @Post('offline-conflicts')
@@ -256,9 +268,6 @@ export function dispatchController(db: Database, auth: AuthService, operations: 
             stage='waiting';event='returned';details={teamId:actor.id,teamName,reason:cmd.reason};
             teamName=null;
           } else if (cmd.action==='complete') {
-            if (progress !== 'arrived') {
-              throw new ApiError(409,'INVALID_PROGRESS','Hãy xác nhận đã đến nơi trước khi đánh dấu hoàn thành.');
-            }
             const evidenceIds = [...new Set(cmd.evidenceIds ?? [])];
             if (evidenceIds.length) {
               const allowedEv = await sql.query(

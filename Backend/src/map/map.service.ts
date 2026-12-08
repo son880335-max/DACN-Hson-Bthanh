@@ -5,19 +5,20 @@ import { AppConfig } from '../common/config.js';
 import { Database } from '../common/database.js';
 import { ApiError } from '../common/errors.js';
 import { PushService } from '../common/push.service.js';
-import { vietnamProvinces } from '../common/vietnam-regions.js';
+import { findProvinceForCoordinates, vietnamProvinces } from '../common/vietnam-regions.js';
 
 const emptyToUndefined = (v: unknown) => (typeof v === 'string' && v.trim() === '' ? undefined : v);
 
 const hazardSchema = z.object({
-  kind: z.enum(['flood_zone', 'road_blocked']),
-  severity: z.enum(['light', 'severe', 'danger']),
-  title: z.string().trim().min(2, 'Tiêu đề vùng cảnh báo cần ít nhất 2 ký tự.').max(140),
+  kind: z.enum(['flood_zone', 'road_blocked']).default('road_blocked'),
+  severity: z.enum(['light', 'severe', 'danger']).default('danger'),
+  title: z.string().trim().max(140).optional().default(''),
   description: z.string().trim().max(1000).default(''),
   province: z.union([z.enum(vietnamProvinces), z.literal('')]).default(''),
   latitude: z.coerce.number().min(-90).max(90),
   longitude: z.coerce.number().min(-180).max(180),
   radiusMetres: z.coerce.number().int().min(50).max(50000).default(500),
+  evidenceIds: z.array(z.string().uuid()).max(3).default([]),
 }).strict();
 
 const hazardUpdateSchema = z.object({
@@ -57,6 +58,7 @@ export class MapService {
       latitude: Number(row.latitude),
       longitude: Number(row.longitude),
       radiusMetres: Number(row.radius_metres),
+      evidenceIds: Array.isArray(row.evidence_ids) ? row.evidence_ids.map(String) : [],
       active: Boolean(row.active),
       createdAt: new Date(row.created_at).toISOString(),
       updatedAt: new Date(row.updated_at).toISOString(),
@@ -223,21 +225,37 @@ export class MapService {
       throw new ApiError(403, 'FORBIDDEN', 'Chỉ đội cứu hộ hoặc quản trị viên được cập nhật vùng ngập và cảnh báo đường.');
     }
     const data = hazardSchema.parse(input);
+    const resolvedProvince = data.province || findProvinceForCoordinates(data.latitude, data.longitude);
+    const resolvedTitle = data.title.length >= 2
+      ? data.title
+      : (resolvedProvince
+          ? `Khu vực nguy hiểm - ${resolvedProvince}`
+          : `Khu vực nguy hiểm (${data.latitude.toFixed(4)}, ${data.longitude.toFixed(4)})`);
+    const evidenceIds = [...new Set(data.evidenceIds)];
     const id = randomUUID();
     let alertPush: { accountIds: string[]; message: string } | null = null;
     const row = await this.db.transaction(async sql => {
+      if (evidenceIds.length) {
+        const allowedEv = await sql.query(
+          `SELECT id FROM evidence WHERE id = ANY($1::uuid[]) AND owner_id = $2 AND kind = 'hazard' FOR UPDATE`,
+          [evidenceIds, actor.id],
+        );
+        if (allowedEv.rowCount !== evidenceIds.length) {
+          throw new ApiError(422, 'INVALID_EVIDENCE', 'Ảnh báo cáo khu vực nguy hiểm không hợp lệ.');
+        }
+      }
       const res = await sql.query(
-        `INSERT INTO flood_hazards(id,kind,severity,title,description,province,latitude,longitude,radius_metres,reported_by,updated_by)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10) RETURNING *`,
+        `INSERT INTO flood_hazards(id,kind,severity,title,description,province,latitude,longitude,radius_metres,evidence_ids,reported_by,updated_by)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::uuid[],$11,$11) RETURNING *`,
         [
-          id, data.kind, data.severity, data.title, data.description, data.province,
-          data.latitude, data.longitude, data.radiusMetres, actor.id,
+          id, data.kind, data.severity, resolvedTitle, data.description, resolvedProvince,
+          data.latitude, data.longitude, data.radiusMetres, evidenceIds, actor.id,
         ]
       );
       if (data.severity === 'danger') {
-        const areaSuffix = data.province ? ` tại ${data.province}` : '';
+        const areaSuffix = resolvedProvince ? ` tại ${resolvedProvince}` : '';
         const detailSuffix = data.description ? `: ${data.description}` : '';
-        const alertMessage = `Cảnh báo nguy hiểm${areaSuffix} - ${data.title}${detailSuffix}`.slice(0, 500);
+        const alertMessage = `Cảnh báo nguy hiểm${areaSuffix} - ${resolvedTitle}${detailSuffix}`.slice(0, 500);
         const inserted = await sql.query(
           `INSERT INTO notices(account_id, request_id, kind, message)
            SELECT id, NULL, 'flood_alert', $1

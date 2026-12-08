@@ -210,11 +210,9 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         theme: AppTheme.lightTheme,
-        home: const DispatchScreen('assigned'),
+        home: const DispatchScreen('history'),
       ),
     );
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Lịch sử đã xong'));
     await tester.pumpAndSettle();
     expect(
       calls.any(

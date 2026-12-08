@@ -24,7 +24,6 @@ import 'package:flood_relief_app/features/citizen/screens/c07_my_requests_screen
 import 'package:flood_relief_app/features/citizen/screens/c20_profile_screen.dart';
 import 'package:flood_relief_app/features/citizen/screens/citizen_shell_screen.dart';
 import 'package:flood_relief_app/features/dispatch/dispatch_screen.dart';
-import 'package:flood_relief_app/features/rescue/screens/r17_offline_download_screen.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -627,7 +626,7 @@ void main() {
     await vault.close();
   });
 
-  testWidgets('R17OfflineDownloadScreen opens DispatchDetail offline with full citizen info', (tester) async {
+  testWidgets('Assigned DispatchScreen opens DispatchDetail offline with full citizen info', (tester) async {
     await tester.binding.setSurfaceSize(const Size(420, 960));
     addTearDown(() => tester.binding.setSurfaceSize(null));
 
@@ -664,6 +663,7 @@ void main() {
                     'people': 5,
                     'urgency': 'Khẩn cấp',
                     'types': ['Cứu hộ', 'Sơ tán'],
+                    'region': 'Xóm Bãi, Tân Tiến',
                     'data': {
                       'description': 'Nước ngập tới mái nhà',
                       'address': 'Xóm Bãi, Tân Tiến',
@@ -692,11 +692,11 @@ void main() {
       reliefRepository = original;
     });
 
-    await tester.pumpWidget(MaterialApp(theme: AppTheme.lightTheme, home: const R17OfflineDownloadScreen()));
+    await tester.pumpWidget(MaterialApp(theme: AppTheme.lightTheme, home: const DispatchScreen('assigned')));
     await tester.pumpAndSettle();
 
     expect(find.text('SOS KHẨN CẤP'), findsOneWidget);
-    expect(find.textContaining('Bà Lan'), findsOneWidget);
+    expect(find.textContaining('Xóm Bãi, Tân Tiến'), findsOneWidget);
 
     final detailBtn = find.text('Xem chi tiết');
     await tester.ensureVisible(detailBtn);

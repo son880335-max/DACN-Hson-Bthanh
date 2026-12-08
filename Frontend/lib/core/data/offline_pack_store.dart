@@ -6,7 +6,6 @@ import 'package:maplibre_gl/maplibre_gl.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
-import '../widgets/vietnam_map_widget.dart';
 import 'vietnam_regions.dart';
 
 class DownloadedMapPack {
@@ -117,14 +116,26 @@ class OfflinePackStore {
     return result;
   }
 
+  static const String _defaultOfflineStyleUrl =
+      'https://tiles.openfreemap.org/styles/liberty';
+
   Future<DownloadedMapPack> downloadRegion({
     required String province,
     required ProvinceBounds bounds,
     String? styleUrl,
     void Function(double progress)? onProgress,
   }) async {
-    final resolvedStyleUrl =
-        styleUrl ?? await VietnamMapWidget.resolveLocalStyleUri();
+    const customStyleUrl = String.fromEnvironment('MAP_STYLE_URL');
+    final resolvedStyleUrl = (styleUrl != null &&
+            (styleUrl.startsWith('https://') || styleUrl.startsWith('http://')))
+        ? styleUrl
+        : (customStyleUrl.isNotEmpty
+            ? customStyleUrl
+            : _defaultOfflineStyleUrl);
+    // Đảm bảo hạn mức tile đủ cho 1 tỉnh/TP trên MapLibre Native.
+    try {
+      await setOfflineTileCountLimit(15000);
+    } catch (_) {}
     // Xóa vùng cũ của cùng tỉnh trước khi tải lại để tránh trùng dữ liệu.
     try {
       final existing = await getListOfRegions();

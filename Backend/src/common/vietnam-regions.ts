@@ -42,3 +42,68 @@ export const vietnamProvinces = [
 
 export type VietnamProvince = (typeof vietnamProvinces)[number];
 
+export interface ProvinceBounds {
+  minLat: number;
+  minLon: number;
+  maxLat: number;
+  maxLon: number;
+}
+
+export const vietnamProvinceBounds: Record<VietnamProvince, ProvinceBounds> = {
+  'Thành phố Hà Nội': { minLat: 20.53, minLon: 105.28, maxLat: 21.39, maxLon: 106.03 },
+  'Thành phố Hồ Chí Minh': { minLat: 10.32, minLon: 106.35, maxLat: 11.48, maxLon: 107.60 },
+  'Thành phố Hải Phòng': { minLat: 20.55, minLon: 106.15, maxLat: 21.18, maxLon: 107.12 },
+  'Thành phố Đà Nẵng': { minLat: 15.20, minLon: 107.20, maxLat: 16.25, maxLon: 108.75 },
+  'Thành phố Cần Thơ': { minLat: 9.24, minLon: 105.22, maxLat: 10.33, maxLon: 106.30 },
+  'Thành phố Huế': { minLat: 15.99, minLon: 107.01, maxLat: 16.75, maxLon: 108.19 },
+  'Tỉnh Lai Châu': { minLat: 21.68, minLon: 102.31, maxLat: 22.82, maxLon: 103.98 },
+  'Tỉnh Điện Biên': { minLat: 20.90, minLon: 102.14, maxLat: 22.55, maxLon: 103.61 },
+  'Tỉnh Sơn La': { minLat: 20.66, minLon: 103.18, maxLat: 22.04, maxLon: 105.03 },
+  'Tỉnh Cao Bằng': { minLat: 22.35, minLon: 105.28, maxLat: 23.12, maxLon: 106.84 },
+  'Tỉnh Lạng Sơn': { minLat: 21.31, minLon: 106.10, maxLat: 22.46, maxLon: 107.36 },
+  'Tỉnh Quảng Ninh': { minLat: 20.71, minLon: 106.44, maxLat: 21.67, maxLon: 108.12 },
+  'Tỉnh Thanh Hóa': { minLat: 19.31, minLon: 104.38, maxLat: 20.67, maxLon: 106.07 },
+  'Tỉnh Nghệ An': { minLat: 18.55, minLon: 103.87, maxLat: 19.99, maxLon: 105.81 },
+  'Tỉnh Hà Tĩnh': { minLat: 17.90, minLon: 105.11, maxLat: 18.76, maxLon: 106.51 },
+  'Tỉnh Lào Cai': { minLat: 21.35, minLon: 103.52, maxLat: 22.84, maxLon: 105.09 },
+  'Tỉnh Tuyên Quang': { minLat: 21.51, minLon: 104.33, maxLat: 23.39, maxLon: 105.61 },
+  'Tỉnh Thái Nguyên': { minLat: 21.32, minLon: 105.47, maxLat: 22.74, maxLon: 106.25 },
+  'Tỉnh Phú Thọ': { minLat: 20.30, minLon: 104.80, maxLat: 21.72, maxLon: 105.82 },
+  'Tỉnh Bắc Ninh': { minLat: 20.97, minLon: 105.90, maxLat: 21.62, maxLon: 107.04 },
+  'Tỉnh Hưng Yên': { minLat: 20.30, minLon: 105.89, maxLat: 20.99, maxLon: 106.66 },
+  'Tỉnh Ninh Bình': { minLat: 19.90, minLon: 105.54, maxLat: 20.70, maxLon: 106.59 },
+  'Tỉnh Quảng Trị': { minLat: 16.30, minLon: 105.61, maxLat: 18.09, maxLon: 107.43 },
+  'Tỉnh Quảng Ngãi': { minLat: 13.88, minLon: 107.35, maxLat: 15.43, maxLon: 109.15 },
+  'Tỉnh Gia Lai': { minLat: 13.03, minLon: 107.34, maxLat: 14.70, maxLon: 109.42 },
+  'Tỉnh Khánh Hòa': { minLat: 11.30, minLon: 108.55, maxLat: 12.87, maxLon: 109.46 },
+  'Tỉnh Lâm Đồng': { minLat: 10.55, minLon: 107.18, maxLat: 12.78, maxLon: 109.04 },
+  'Tỉnh Đắk Lắk': { minLat: 12.16, minLon: 107.48, maxLat: 13.70, maxLon: 109.46 },
+  'Tỉnh Tây Ninh': { minLat: 10.42, minLon: 105.51, maxLat: 11.78, maxLon: 106.67 },
+  'Tỉnh Đồng Nai': { minLat: 10.58, minLon: 106.55, maxLat: 12.30, maxLon: 107.60 },
+  'Tỉnh Đồng Tháp': { minLat: 10.17, minLon: 105.19, maxLat: 10.97, maxLon: 106.79 },
+  'Tỉnh Vĩnh Long': { minLat: 9.54, minLon: 105.67, maxLat: 10.34, maxLon: 106.79 },
+  'Tỉnh An Giang': { minLat: 9.45, minLon: 103.85, maxLat: 10.95, maxLon: 105.57 },
+  'Tỉnh Cà Mau': { minLat: 8.56, minLon: 104.71, maxLat: 9.64, maxLon: 105.85 },
+};
+
+export function provinceShortName(province: string): string {
+  return province.replace(/^(Thành phố|Tỉnh)\s+/i, '').trim();
+}
+
+export function findProvinceForCoordinates(lat: number, lon: number): VietnamProvince | '' {
+  let best: VietnamProvince | '' = '';
+  let bestDist = Number.POSITIVE_INFINITY;
+  for (const province of vietnamProvinces) {
+    const b = vietnamProvinceBounds[province];
+    if (lat >= b.minLat && lat <= b.maxLat && lon >= b.minLon && lon <= b.maxLon) {
+      const cLat = (b.minLat + b.maxLat) / 2;
+      const cLon = (b.minLon + b.maxLon) / 2;
+      const dist = (lat - cLat) ** 2 + (lon - cLon) ** 2;
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = province;
+      }
+    }
+  }
+  return best;
+}

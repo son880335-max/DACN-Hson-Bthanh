@@ -22,7 +22,6 @@ import 'package:flood_relief_app/features/citizen/screens/c08_request_detail_wai
 import 'package:flood_relief_app/features/rescue/screens/r01_rescue_login_screen.dart';
 import 'package:flood_relief_app/features/rescue/screens/rescue_shell_screen.dart';
 import 'package:flood_relief_app/features/rescue/screens/r17_offline_download_screen.dart';
-import 'package:flood_relief_app/features/rescue/screens/r13_rescue_navigation_route_screen.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -229,7 +228,7 @@ void main() {
         final navigator = GlobalKey<NavigatorState>();
         await render(tester, shell, navigator);
         if (role == 'rescue') {
-          expect(find.byType(R17OfflineDownloadScreen), findsOneWidget);
+          expect(find.text('Đã xử lý'), findsWidgets);
           expect(find.byTooltip('Quay lại'), findsNothing);
         }
         await tester.binding.handlePopRoute();
@@ -245,7 +244,7 @@ void main() {
         expect(
           find.text(switch (role) {
             'citizen' => 'Cứu trợ lũ lụt',
-            'rescue' => 'Nhiệm vụ chờ nhận',
+            'rescue' => 'Nhiệm vụ cứu trợ',
             _ => 'Tổng quan cứu trợ',
           }),
           findsOneWidget,
@@ -254,17 +253,17 @@ void main() {
     );
   }
   testWidgets(
-    'offline preview keeps the rescue shell and Back returns to its tab',
+    'hazards screen keeps the rescue shell and Back returns to missions tab',
     (tester) async {
       repository('rescue');
       await reliefRepository.login('+12025550101', 'test', 'rescue');
       final navigator = GlobalKey<NavigatorState>();
-      await render(tester, const RescueShellScreen(initialIndex: 2), navigator);
-      final preview = find.widgetWithText(AppButton, 'Mở bản đồ dẫn đường');
-      await tester.ensureVisible(preview);
-      await tester.tap(preview);
+      await render(tester, const RescueShellScreen(initialIndex: 0), navigator);
+      final hazardStrip = find.textContaining('điểm nguy hiểm tại');
+      await tester.ensureVisible(hazardStrip);
+      await tester.tap(hazardStrip);
       await tester.pumpAndSettle();
-      expect(find.byType(R13RescueNavigationRouteScreen), findsOneWidget);
+      expect(find.text('Khu vực nguy hiểm'), findsOneWidget);
       await tester.tap(find.byTooltip('Quay lại'));
       await tester.pumpAndSettle();
       expect(find.byType(R17OfflineDownloadScreen), findsOneWidget);
@@ -272,7 +271,7 @@ void main() {
         tester
             .widget<BottomNavigationBar>(find.byType(BottomNavigationBar))
             .currentIndex,
-        2,
+        0,
       );
       expect(navigator.currentState!.canPop(), isFalse);
       expect(reliefRepository.signedIn, isTrue);

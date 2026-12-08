@@ -12,7 +12,6 @@ import 'package:flood_relief_app/core/data/offline_pack_store.dart';
 import 'package:flood_relief_app/core/data/relief_repository.dart';
 import 'package:flood_relief_app/core/data/vietnam_regions.dart';
 import 'package:flood_relief_app/core/data/vault.dart';
-import 'package:flood_relief_app/core/widgets/app_button.dart';
 import 'package:flood_relief_app/features/admin/screens/m20_admin_settings_screen.dart';
 import 'package:flood_relief_app/features/rescue/screens/r17_offline_download_screen.dart';
 
@@ -225,20 +224,49 @@ void main() {
             headers: jsonHeaders,
           );
         }
+        if (req.method == 'GET' && req.url.path.endsWith('/teams/me')) {
+          return http.Response(
+            jsonEncode({'teamName': 'Đội 1', 'province': 'Thành phố Hà Nội', 'status': 'approved'}),
+            200,
+            headers: jsonHeaders,
+          );
+        }
+        if (req.method == 'GET' && req.url.path.endsWith('/dispatch')) {
+          return http.Response(
+            jsonEncode({
+              'items': [
+                {
+                  'id': 't-off-1',
+                  'revision': 2,
+                  'status': 'waiting',
+                  'people': 4,
+                  'urgency': 'Khẩn cấp',
+                  'types': ['Sơ tán'],
+                  'region': 'Thôn Nam Hải, Hà Nội',
+                  'contact': {'name': 'Nguyễn Văn A'},
+                },
+              ],
+            }),
+            200,
+            headers: jsonHeaders,
+          );
+        }
         if (req.method == 'GET' && req.url.path.endsWith('/dispatch/offline-bundle')) {
           return http.Response(
             jsonEncode({
               'generatedAt': DateTime.now().toUtc().toIso8601String(),
+              'province': 'Thành phố Hà Nội',
               'piiExpiresHours': 24,
-              'tasks': [
+              'tasks': [],
+              'availableTasks': [
                 {
                   'id': 't-off-1',
                   'revision': 2,
-                  'status': 'accepted',
+                  'status': 'waiting',
                   'people': 4,
                   'urgency': 'Khẩn cấp',
                   'types': ['Sơ tán'],
-                  'data': {'address': 'Thôn Nam Hải'},
+                  'data': {'address': 'Thôn Nam Hải, Hà Nội'},
                   'contact': {'name': 'Nguyễn Văn A', 'phone': '+84912000999'},
                   'location': {'latitude': 20.88, 'longitude': 105.62},
                   'expiresAt': DateTime.now().toUtc().add(const Duration(hours: 24)).toIso8601String(),
@@ -286,13 +314,12 @@ void main() {
     await tester.pumpWidget(const MaterialApp(home: R17OfflineDownloadScreen()));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.widgetWithText(AppButton, 'Tải gói nhiệm vụ & cảnh báo ngoại tuyến'));
-    await tester.pumpAndSettle();
     expect(find.textContaining('Nguyễn Văn A'), findsOneWidget);
+    // Đơn chưa nhận không có nút Chỉ đường
+    expect(find.text('Chỉ đường'), findsNothing);
+    expect(find.text('Nhận nhiệm vụ'), findsOneWidget);
 
-    final packBtn = find.widgetWithText(AppButton, 'Tải gói bản đồ tỉnh đã chọn');
-    await tester.ensureVisible(packBtn);
-    await tester.tap(packBtn);
+    await tester.tap(find.text('Tải khu vực'));
     await tester.pumpAndSettle();
     expect(find.byTooltip('Xem bản đồ đã tải'), findsOneWidget);
 

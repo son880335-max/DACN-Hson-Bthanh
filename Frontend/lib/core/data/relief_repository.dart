@@ -32,9 +32,15 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
   List<Json> rescueOfflineTasks = [],
       rescueOfflineHazards = [],
       rescueOutbox = [],
-      rescueConflicts = [];
+      rescueConflicts = [],
+      rescueOfflineHistory = [],
+      pendingHazardReports = [];
+  Map<String, Json> rescueProvinceBundles = {};
+  Json? cachedMyTeam;
   DateTime? rescueBundleSyncedAt;
-  final List<Json> _memoryRescueOutbox = [], _memoryRescueConflicts = [];
+  final List<Json> _memoryRescueOutbox = [],
+      _memoryRescueConflicts = [],
+      _memoryPendingHazards = [];
   RequestDraft? draft;
   String? lastError, nextCursor;
   bool loading = false;
@@ -188,6 +194,21 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
     account = null;
     if (wasRescue) {
       await _vault?.remove('rescue_bundle').catchError((_) {});
+      await _vault?.remove('rescue_team_profile').catchError((_) {});
+      await _vault?.remove('rescue_history_server').catchError((_) {});
+      await _vault?.remove('rescue_history_local').catchError((_) {});
+      final provKeys = await (_vault?.keys('rescue_province_bundle:') ??
+              Future.value(const <String>[]))
+          .catchError((_) => <String>[]);
+      for (final k in provKeys) {
+        await _vault?.remove(k).catchError((_) {});
+      }
+      final hazKeys = await (_vault?.keys('rescue_hazard_outbox:') ??
+              Future.value(const <String>[]))
+          .catchError((_) => <String>[]);
+      for (final k in hazKeys) {
+        await _vault?.remove(k).catchError((_) {});
+      }
     }
     await _vault?.close();
     _vault = null;
@@ -198,9 +219,14 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
     rescueOfflineHazards = [];
     rescueOutbox = [];
     rescueConflicts = [];
+    rescueOfflineHistory = [];
+    pendingHazardReports = [];
+    rescueProvinceBundles = {};
+    cachedMyTeam = null;
     rescueBundleSyncedAt = null;
     _memoryRescueOutbox.clear();
     _memoryRescueConflicts.clear();
+    _memoryPendingHazards.clear();
     draft = null;
     lastError = null;
     reliefTypes = List<String>.from(RequestDraft.defaultReliefTypes);
@@ -335,17 +361,28 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<Map<String, dynamic>> getMyTeam() async {
-    final result = await api.json('GET', '/teams/me');
-    return Map<String, dynamic>.from(result);
+    final result = Map<String, dynamic>.from(await api.json('GET', '/teams/me'));
+    cachedMyTeam = result;
+    if (_vault != null) {
+      await _write('rescue_team_profile', result);
+    }
+    notifyListeners();
+    return result;
   }
 
   Future<Map<String, dynamic>> updateMyTeam(Map<String, dynamic> payload) async {
-    final result = await api.json('PUT', '/teams/me', body: payload);
+    final result = Map<String, dynamic>.from(
+      await api.json('PUT', '/teams/me', body: payload),
+    );
+    cachedMyTeam = result;
+    if (_vault != null) {
+      await _write('rescue_team_profile', result);
+    }
     if (account != null && result['teamName'] != null) {
       account!['displayName'] = result['teamName'];
-      notifyListeners();
     }
-    return Map<String, dynamic>.from(result);
+    notifyListeners();
+    return result;
   }
 
   Future<Map<String, dynamic>> uploadTeamDocument({
@@ -539,6 +576,78 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
     });
   }
 
+  Future<Map<String, dynamic>> uploadHazardEvidence(
+    Uint8List bytes, {
+    DateTime? capturedAt,
+    double? latitude,
+    double? longitude,
+  }) async {
+    return api.upload(bytes, {
+      'operationId': operationUuid.v4(),
+      'capturedAt': (capturedAt ?? DateTime.now()).toUtc().toIso8601String(),
+      'latitude': latitude,
+      'longitude': longitude,
+      'kind': 'hazard',
+    });
+  }
+
+  Future<Map<String, dynamic>> submitHazardReport({
+    required double latitude,
+    required double longitude,
+    required List<Uint8List> photoBytes,
+    String? province,
+    String severity = 'danger',
+  }) async {
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+    final opId = operationUuid.v4();
+    try {
+      final evidenceIds = <String>[];
+      for (final bytes in photoBytes) {
+        final uploaded = await uploadHazardEvidence(
+          bytes,
+          capturedAt: DateTime.tryParse(nowIso),
+          latitude: latitude,
+          longitude: longitude,
+        );
+        final evId = uploaded['id']?.toString();
+        if (evId != null && evId.isNotEmpty) evidenceIds.add(evId);
+      }
+      final created = await createHazard({
+        'latitude': latitude,
+        'longitude': longitude,
+        'severity': severity,
+        if (province != null && province.isNotEmpty) 'province': province,
+        'evidenceIds': evidenceIds,
+      });
+      rescueOfflineHazards = [
+        created,
+        ...rescueOfflineHazards.where((h) => h['id'] != created['id']),
+      ];
+      notifyListeners();
+      return created;
+    } on ApiFailure catch (e) {
+      if (!e.retryable) rethrow;
+      final pending = <String, dynamic>{
+        'id': opId,
+        'latitude': latitude,
+        'longitude': longitude,
+        'province': province ?? '',
+        'severity': severity,
+        'capturedAt': nowIso,
+        'photosBase64': photoBytes.map(base64Encode).toList(),
+      };
+      if (_vault != null) {
+        await _write('rescue_hazard_outbox:$opId', pending);
+        await _loadRescueOfflineState();
+      } else {
+        _memoryPendingHazards.add(pending);
+        pendingHazardReports = List<Json>.from(_memoryPendingHazards);
+      }
+      notifyListeners();
+      return {'queued': true, 'id': opId};
+    }
+  }
+
   Future<Map<String, dynamic>> publicMapOverview({
     String? severity,
     String? province,
@@ -689,13 +798,22 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
     return true;
   }
 
-  Future<Map<String, dynamic>> downloadRescueOfflineBundle() async {
-    final result = await api.json('GET', '/dispatch/offline-bundle');
+  Future<Map<String, dynamic>> downloadRescueOfflineBundle({
+    String? province,
+  }) async {
+    final trimmedProv = (province ?? '').trim();
+    final path = trimmedProv.isEmpty
+        ? '/dispatch/offline-bundle'
+        : '/dispatch/offline-bundle?province=${Uri.encodeQueryComponent(trimmedProv)}';
+    final result = await api.json('GET', path);
     final now = DateTime.now().toUtc();
     final tasks = _jsonList(result['tasks']).where(_isOpenRescueTask).toList();
+    final availableTasks = _jsonList(result['availableTasks']);
     final hazards = _jsonList(result['hazards']);
+    final generatedAt =
+        (result['generatedAt'] ?? now.toIso8601String()).toString();
     final bundlePayload = {
-      'generatedAt': (result['generatedAt'] ?? now.toIso8601String()).toString(),
+      'generatedAt': generatedAt,
       'tasks': tasks,
       'hazards': hazards,
     };
@@ -704,13 +822,120 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
     }
     rescueOfflineTasks = tasks;
     rescueOfflineHazards = hazards;
-    rescueBundleSyncedAt = DateTime.tryParse(bundlePayload['generatedAt'].toString()) ?? now;
+    rescueBundleSyncedAt = DateTime.tryParse(generatedAt) ?? now;
+
+    if (trimmedProv.isNotEmpty) {
+      final provBundle = <String, dynamic>{
+        'province': trimmedProv,
+        'downloadedAt': generatedAt,
+        'availableTasks': availableTasks,
+        'hazards': hazards,
+      };
+      rescueProvinceBundles = {
+        ...rescueProvinceBundles,
+        trimmedProv: provBundle,
+      };
+      if (_vault != null) {
+        await _write('rescue_province_bundle:$trimmedProv', provBundle);
+      }
+    }
+
     await purgeExpiredRescueBundles(notify: false);
     notifyListeners();
     return {
       ...Map<String, dynamic>.from(result),
       'tasks': List<Json>.from(rescueOfflineTasks),
+      'availableTasks': List<Json>.from(availableTasks),
     };
+  }
+
+  Future<void> clearRescueProvinceBundle(String province) async {
+    final next = Map<String, Json>.from(rescueProvinceBundles)..remove(province);
+    rescueProvinceBundles = next;
+    if (_vault != null) {
+      await _vault!.remove('rescue_province_bundle:$province');
+    }
+    notifyListeners();
+  }
+
+  List<Json> availableOfflineTasksForProvince(String province) {
+    final bundle = rescueProvinceBundles[province];
+    if (bundle == null) return const [];
+    final now = DateTime.now().toUtc();
+    final assignedIds = rescueOfflineTasks.map((t) => t['id'].toString()).toSet();
+    final completedIds =
+        rescueOfflineHistory.map((t) => t['id'].toString()).toSet();
+    return _jsonList(bundle['availableTasks']).where((t) {
+      final id = t['id']?.toString() ?? '';
+      if (assignedIds.contains(id) || completedIds.contains(id)) return false;
+      final exp = DateTime.tryParse((t['expiresAt'] ?? '').toString());
+      if (exp != null && !exp.isAfter(now)) return false;
+      return true;
+    }).toList();
+  }
+
+  List<Json> hazardsForProvince(String? province) {
+    final result = <Json>[];
+    final seen = <String>{};
+    void addIfMatch(Json h) {
+      final id = (h['id'] ?? '').toString();
+      if (id.isNotEmpty && seen.contains(id)) return;
+      final p = (h['province'] ?? '').toString();
+      if (province != null &&
+          province.isNotEmpty &&
+          p.isNotEmpty &&
+          p != province) {
+        return;
+      }
+      if (id.isNotEmpty) seen.add(id);
+      result.add(h);
+    }
+
+    for (final pending in pendingHazardReports) {
+      final lat = (pending['latitude'] as num?)?.toDouble();
+      final lon = (pending['longitude'] as num?)?.toDouble();
+      if (lat == null || lon == null) continue;
+      final p = (pending['province'] ?? '').toString();
+      addIfMatch({
+        'id': 'local:${pending['id']}',
+        'title': p.isNotEmpty
+            ? 'Khu vực nguy hiểm - $p'
+            : 'Khu vực nguy hiểm (${lat.toStringAsFixed(4)}, ${lon.toStringAsFixed(4)})',
+        'severity': (pending['severity'] ?? 'danger').toString(),
+        'kind': 'road_blocked',
+        'province': p,
+        'latitude': lat,
+        'longitude': lon,
+        'radiusMetres': 500,
+        'updatedAt': pending['capturedAt'],
+        'localOnly': true,
+        'localPhotosBase64': pending['photosBase64'] ?? const [],
+      });
+    }
+    if (province != null && rescueProvinceBundles[province] != null) {
+      for (final h in _jsonList(rescueProvinceBundles[province]!['hazards'])) {
+        addIfMatch(h);
+      }
+    }
+    for (final h in rescueOfflineHazards) {
+      addIfMatch(h);
+    }
+    return result;
+  }
+
+  Future<void> cacheRescueHistory(List<Json> serverItems) async {
+    final localOnly = rescueOfflineHistory
+        .where((e) => e['_pendingSync'] == true)
+        .toList();
+    final serverIds = serverItems.map((e) => e['id'].toString()).toSet();
+    final merged = <Json>[
+      ...localOnly.where((e) => !serverIds.contains(e['id'].toString())),
+      ...serverItems,
+    ];
+    rescueOfflineHistory = merged;
+    if (_vault != null) {
+      await _write('rescue_history_server', {'items': serverItems});
+    }
   }
 
   Future<void> _loadRescueOfflineState() async {
@@ -731,6 +956,40 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
       if (item != null) conf.add(item);
     }
     rescueConflicts = _vault != null ? conf : List<Json>.from(_memoryRescueConflicts);
+
+    if (_vault != null) {
+      final provKeys = await _vault!.keys('rescue_province_bundle:');
+      final loadedProvs = <String, Json>{};
+      for (final k in provKeys) {
+        final item = await _read(k);
+        if (item != null) {
+          final p = (item['province'] ?? k.substring('rescue_province_bundle:'.length)).toString();
+          if (p.isNotEmpty) loadedProvs[p] = item;
+        }
+      }
+      rescueProvinceBundles = loadedProvs;
+
+      final hazKeys = await _vault!.keys('rescue_hazard_outbox:');
+      final loadedHaz = <Json>[];
+      for (final k in hazKeys) {
+        final item = await _read(k);
+        if (item != null) loadedHaz.add(item);
+      }
+      pendingHazardReports = loadedHaz;
+
+      final teamCache = await _read('rescue_team_profile');
+      if (teamCache != null) cachedMyTeam = teamCache;
+
+      final histLocal = _jsonList((await _read('rescue_history_local'))?['items']);
+      final histServer = _jsonList((await _read('rescue_history_server'))?['items']);
+      final serverIds = histServer.map((e) => e['id'].toString()).toSet();
+      rescueOfflineHistory = [
+        ...histLocal.where((e) => !serverIds.contains(e['id'].toString())),
+        ...histServer,
+      ];
+    } else {
+      pendingHazardReports = List<Json>.from(_memoryPendingHazards);
+    }
   }
 
   Future<int> purgeExpiredRescueBundles({bool notify = true}) async {
@@ -809,9 +1068,14 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
     Json command, {
     int? seqOverride,
     bool autoFlush = true,
+    List<Uint8List>? localPhotos,
+    Json? taskSnapshot,
   }) async {
     final id = operationUuid.v4();
     final seq = seqOverride ?? DateTime.now().microsecondsSinceEpoch;
+    final photosBase64 = (localPhotos ?? const <Uint8List>[])
+        .map(base64Encode)
+        .toList();
     final op = <String, dynamic>{
       'id': id,
       'seq': seq,
@@ -821,6 +1085,14 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
       'clientActionAt': DateTime.now().toUtc().toIso8601String(),
       'state': 'pending',
       'attempts': 0,
+      if (taskSnapshot != null)
+        'taskLabel':
+            (taskSnapshot['contact']?['name'] ??
+                    taskSnapshot['region'] ??
+                    taskSnapshot['data']?['address'] ??
+                    '')
+                .toString(),
+      if (photosBase64.isNotEmpty) 'localPhotosBase64': photosBase64,
     };
     if (_vault != null) {
       await _write(_outboxVaultKey(op), op);
@@ -830,7 +1102,73 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
       _memoryRescueOutbox.sort((a, b) => (a['seq'] as num).compareTo(b['seq'] as num));
       rescueOutbox = List<Json>.from(_memoryRescueOutbox);
     }
-    if (command['action'] == 'return' || command['action'] == 'complete') {
+
+    if (command['action'] == 'claim' && taskSnapshot != null) {
+      final claimedTask = <String, dynamic>{
+        ...Map<String, dynamic>.from(taskSnapshot),
+        'id': taskId,
+        'status': 'accepted',
+        'revision': revision + 1,
+        '_pendingSync': true,
+      };
+      rescueOfflineTasks = [
+        claimedTask,
+        ...rescueOfflineTasks.where((t) => t['id'] != taskId),
+      ];
+      if (_vault != null) {
+        await _write('rescue_bundle', {
+          'generatedAt':
+              rescueBundleSyncedAt?.toIso8601String() ??
+              DateTime.now().toUtc().toIso8601String(),
+          'tasks': rescueOfflineTasks,
+          'hazards': rescueOfflineHazards,
+        });
+      }
+    } else if (command['action'] == 'return' || command['action'] == 'complete') {
+      if (command['action'] == 'complete') {
+        final base =
+            taskSnapshot ??
+            rescueOfflineTasks.where((t) => t['id'] == taskId).firstOrNull;
+        final baseData = base?['data'] is Map
+            ? Map<String, dynamic>.from(base!['data'] as Map)
+            : <String, dynamic>{};
+        baseData['address'] = '[Đã ẩn sau khi hoàn thành]';
+        final historyEntry = <String, dynamic>{
+          'id': taskId,
+          'status': 'completed',
+          'stage': 'completed',
+          'isEmergency': base?['isEmergency'] == true,
+          'urgency': base?['urgency'] ?? '',
+          'people': base?['people'],
+          'types': base?['types'] ?? const [],
+          'region': '[Đã ẩn sau khi hoàn thành]',
+          'data': baseData,
+          'contact': {
+            'name': (base?['contact']?['name'] ?? '').toString(),
+            'phone': '[Đã ẩn theo quy định bảo vệ thông tin]',
+          },
+          'completedAt': DateTime.now().toUtc().toIso8601String(),
+          'peopleReached': command['peopleReached'] ?? base?['people'],
+          '_pendingSync': true,
+          'outcome': {
+            'completedAt': DateTime.now().toUtc().toIso8601String(),
+            'peopleReached': command['peopleReached'] ?? base?['people'],
+            'deliveredItems': command['deliveredItems'] ?? const [],
+            'notes': command['notes'] ?? '',
+          },
+          if (photosBase64.isNotEmpty) 'localPhotosBase64': photosBase64,
+        };
+        rescueOfflineHistory = [
+          historyEntry,
+          ...rescueOfflineHistory.where((t) => t['id'] != taskId),
+        ];
+        if (_vault != null) {
+          final locals = rescueOfflineHistory
+              .where((e) => e['_pendingSync'] == true)
+              .toList();
+          await _write('rescue_history_local', {'items': locals});
+        }
+      }
       await removeRescueTaskPii(taskId);
     } else if (command['action'] == 'progress' && command['progress'] != null) {
       var changed = false;
@@ -875,6 +1213,32 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
       final taskId = op['taskId'].toString();
       final cmd = Map<String, dynamic>.from(op['command'] as Map);
       try {
+        final localPhotos = (op['localPhotosBase64'] as List? ?? [])
+            .map((e) => e.toString())
+            .toList();
+        if (cmd['action'] == 'complete' && localPhotos.isNotEmpty) {
+          final existingIds = (cmd['evidenceIds'] as List? ?? [])
+              .map((e) => e.toString())
+              .toList();
+          for (final b64 in localPhotos) {
+            final uploaded = await uploadCompletionEvidence(
+              base64Decode(b64),
+              capturedAt: DateTime.tryParse(
+                (op['clientActionAt'] ?? '').toString(),
+              ),
+            );
+            final evId = uploaded['id']?.toString();
+            if (evId != null && evId.isNotEmpty && !existingIds.contains(evId)) {
+              existingIds.add(evId);
+            }
+          }
+          cmd['evidenceIds'] = existingIds;
+          op['command'] = cmd;
+          op.remove('localPhotosBase64');
+          if (_vault != null) {
+            await _write(_outboxVaultKey(op), op);
+          }
+        }
         final response = await api.json(
           'POST',
           '/dispatch/$taskId/actions',
@@ -890,6 +1254,21 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
         // Cập nhật trạng thái cục bộ và xóa PII nếu trả hoặc hoàn thành nhiệm vụ.
         if (cmd['action'] == 'return' || cmd['action'] == 'complete') {
           await removeRescueTaskPii(taskId);
+          if (cmd['action'] == 'complete') {
+            rescueOfflineHistory = [
+              for (final h in rescueOfflineHistory)
+                if (h['id'] == taskId)
+                  {...h, '_pendingSync': false}
+                else
+                  h,
+            ];
+            if (_vault != null) {
+              final locals = rescueOfflineHistory
+                  .where((e) => e['_pendingSync'] == true)
+                  .toList();
+              await _write('rescue_history_local', {'items': locals});
+            }
+          }
         } else {
           final nextRev = (response['revision'] as num?)?.toInt();
           rescueOfflineTasks = [
@@ -897,6 +1276,7 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
               if (t['id'] == taskId)
                 {
                   ...t,
+                  '_pendingSync': false,
                   'revision':
                       (nextRev != null &&
                           nextRev >= ((t['revision'] as num?)?.toInt() ?? 0))
@@ -961,6 +1341,52 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
           await _loadRescueOfflineState();
           notifyListeners();
           rethrow;
+        }
+      }
+    }
+
+    // Đồng bộ các báo cáo khu vực nguy hiểm lưu tạm khi mất mạng.
+    final pendingHazCopy = List<Json>.from(pendingHazardReports);
+    for (final haz in pendingHazCopy) {
+      final hazId = haz['id'].toString();
+      try {
+        final evidenceIds = <String>[];
+        final photos = (haz['photosBase64'] as List? ?? [])
+            .map((e) => e.toString())
+            .toList();
+        for (final b64 in photos) {
+          final uploaded = await uploadHazardEvidence(
+            base64Decode(b64),
+            capturedAt: DateTime.tryParse((haz['capturedAt'] ?? '').toString()),
+            latitude: (haz['latitude'] as num?)?.toDouble(),
+            longitude: (haz['longitude'] as num?)?.toDouble(),
+          );
+          final evId = uploaded['id']?.toString();
+          if (evId != null && evId.isNotEmpty) evidenceIds.add(evId);
+        }
+        final created = await createHazard({
+          'latitude': haz['latitude'],
+          'longitude': haz['longitude'],
+          'severity': haz['severity'] ?? 'danger',
+          if ((haz['province'] ?? '').toString().isNotEmpty)
+            'province': haz['province'],
+          'evidenceIds': evidenceIds,
+        });
+        rescueOfflineHazards = [
+          created,
+          ...rescueOfflineHazards.where((h) => h['id'] != created['id']),
+        ];
+        if (_vault != null) {
+          await _vault!.remove('rescue_hazard_outbox:$hazId');
+        } else {
+          _memoryPendingHazards.removeWhere((e) => e['id'] == hazId);
+        }
+      } on ApiFailure catch (f) {
+        if (f.retryable) break;
+        if (_vault != null) {
+          await _vault!.remove('rescue_hazard_outbox:$hazId');
+        } else {
+          _memoryPendingHazards.removeWhere((e) => e['id'] == hazId);
         }
       }
     }
