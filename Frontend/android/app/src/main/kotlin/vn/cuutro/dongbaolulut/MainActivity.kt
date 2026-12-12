@@ -1,4 +1,4 @@
-package com.example.flood_relief_app
+package vn.cuutro.dongbaolulut
 
 import io.flutter.embedding.android.FlutterActivity
 
