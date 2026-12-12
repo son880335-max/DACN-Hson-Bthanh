@@ -14,6 +14,7 @@ import type {
   SimilarCandidate,
   SmsQueueItem,
   SmsSettings,
+  SmsSettingsUpdateInput,
   UnifiedAuditItem,
 } from '../types/api';
 
@@ -394,8 +395,13 @@ export const adminApi = {
   async getSmsSettings() {
     return request<SmsSettings>('GET', '/admin/sms/settings');
   },
-  async updateSmsSettings(settings: SmsSettings) {
+  async updateSmsSettings(settings: SmsSettingsUpdateInput) {
     return request<SmsSettings>('PUT', '/admin/sms/settings', { body: settings });
+  },
+  async sendTestSms(phone: string, message?: string) {
+    return request<{ sent: boolean; phone: string }>('POST', '/admin/sms/test', {
+      body: message?.trim() ? { phone, message: message.trim() } : { phone },
+    });
   },
   async listSmsQueue(params: { status?: string; before?: string }) {
     return request<PagedResponse<SmsQueueItem>>(

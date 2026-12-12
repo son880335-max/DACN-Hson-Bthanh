@@ -8,7 +8,7 @@ import multipart from '@fastify/multipart';
 import rateLimit from '@fastify/rate-limit';
 import { S3Client } from '@aws-sdk/client-s3';
 import { AuthService, requireAdmin, requireRole } from './auth/auth.service.js';
-import { AutoVerifyPhoneVerifier, ConsoleOtpPhoneVerifier, NotConfiguredPhoneVerifier, PhoneVerifier, SmsGatewayPhoneVerifier } from './auth/phone-verifier.js';
+import { AutoVerifyPhoneVerifier, ConsoleOtpPhoneVerifier, DynamicSmsGatewayPhoneVerifier, PhoneVerifier } from './auth/phone-verifier.js';
 import { AdminAnalyticsService } from './admin/admin-analytics.service.js';
 import { CatalogsService } from './common/catalogs.js';
 import { AppConfig } from './common/config.js';
@@ -194,6 +194,10 @@ class ApiController {
   @Put('admin/sms/settings') async updateSmsSettings(@Headers('authorization') token: string, @Body() body: unknown) {
     const actor = await this.service.auth.authenticate(token);
     return this.service.sms.adminUpdateSettings(actor, body);
+  }
+  @Post('admin/sms/test') async testSmsGateway(@Headers('authorization') token: string, @Body() body: unknown) {
+    const actor = await this.service.auth.authenticate(token);
+    return this.service.sms.sendTestSms(actor, body);
   }
   @Get('admin/sms/queue') async listSmsQueue(
     @Headers('authorization') token: string,
@@ -450,6 +454,7 @@ class HealthController {
 export async function createApp(config: AppConfig, db: Database, storage?: ObjectStorage, phoneVerifier?: PhoneVerifier) {
   const operations = new Operations(db);
   const push = new PushService(db, config);
+  const catalogs = new CatalogsService(db);
   const gatewayClient = config.SMS_GATEWAY_API_URL && config.SMS_GATEWAY_USERNAME && config.SMS_GATEWAY_PASSWORD
     ? new AndroidSmsGatewayClient({
         apiUrl: config.SMS_GATEWAY_API_URL,
@@ -458,29 +463,34 @@ export async function createApp(config: AppConfig, db: Database, storage?: Objec
         simNumber: config.SMS_GATEWAY_SIM_NUMBER,
       })
     : undefined;
+  const sms = new SmsService(db, config, catalogs, gatewayClient, push);
   let verifier = phoneVerifier;
   if (!verifier) {
     if (config.NODE_ENV !== 'production' && config.DEMO_AUTO_VERIFY) {
       console.warn('DEMO_AUTO_VERIFY đang bật: số điện thoại KHÔNG được xác minh thật');
       verifier = new AutoVerifyPhoneVerifier(db);
-    } else if (config.OTP_SENDER_MODE === 'sms_gateway' && gatewayClient) {
-      verifier = new SmsGatewayPhoneVerifier(gatewayClient);
     } else if (config.NODE_ENV !== 'production' && config.OTP_SENDER_MODE === 'console') {
       console.warn('OTP_SENDER_MODE=console đang bật: mã OTP được in ra console máy chủ (chỉ dùng phát triển)');
       verifier = new ConsoleOtpPhoneVerifier();
     } else {
-      verifier = new NotConfiguredPhoneVerifier();
+      verifier = new DynamicSmsGatewayPhoneVerifier(() => sms.resolveOtpGatewayClient());
     }
   }
   const auth = new AuthService(db, config, verifier);
-  const catalogs = new CatalogsService(db);
   const requests = new RequestsService(db, operations, config, catalogs, push);
   const adminAnalytics = new AdminAnalyticsService(db);
   if (!storage) {
     if (process.env.STORAGE_BACKEND === 's3') {
       if (!process.env.S3_BUCKET || !process.env.AWS_REGION) throw new Error('S3_BUCKET and AWS_REGION are required');
       if (process.env.S3_ENDPOINT && !process.env.S3_ENDPOINT.startsWith('https://')) throw new Error('S3 endpoint requires HTTPS');
-      storage = new S3ObjectStorage(new S3Client({ region: process.env.AWS_REGION, endpoint: process.env.S3_ENDPOINT }), process.env.S3_BUCKET);
+      storage = new S3ObjectStorage(
+        new S3Client({
+          region: process.env.AWS_REGION,
+          endpoint: process.env.S3_ENDPOINT,
+          forcePathStyle: Boolean(process.env.S3_ENDPOINT),
+        }),
+        process.env.S3_BUCKET,
+      );
     } else {
       if (config.NODE_ENV === 'production' && process.env.MEDIA_PERSISTENT_VOLUME !== 'true') {
         throw new Error('Production local media requires an explicitly configured persistent volume, or STORAGE_BACKEND=s3');
@@ -494,7 +504,7 @@ export async function createApp(config: AppConfig, db: Database, storage?: Objec
     evidence: new EvidenceService(db, operations, requests, storage, config),
     teams: new TeamsService(db, auth, storage, config),
     map: new MapService(db, config, push),
-    sms: new SmsService(db, config, catalogs, gatewayClient, push),
+    sms,
     push,
     catalogs,
     adminAnalytics,

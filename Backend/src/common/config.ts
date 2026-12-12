@@ -20,6 +20,8 @@ const envSchema = z.object({
   MAX_EVIDENCE_LINKS: z.coerce.number().int().min(1).max(100).default(20),
   LOGIN_ATTEMPTS_PER_MINUTE: z.coerce.number().int().positive().default(10),
   OPERATION_RETENTION_DAYS: z.coerce.number().int().positive().default(30),
+  JWT_SECRET: z.string().default(''),
+  SETTINGS_ENCRYPTION_KEY: z.string().default(''),
   DB_ALLOW_INSECURE: booleanFlag(false),
   TRUST_PROXY: booleanFlag(false),
   DEMO_AUTO_VERIFY: booleanFlag(false),
