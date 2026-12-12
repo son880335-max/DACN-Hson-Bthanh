@@ -48,6 +48,10 @@ async function seedAccount(
   return res.json().token as string;
 }
 
+const testGatewayPassword = randomBytes(16).toString('base64url');
+const testUserPassword = `Aa1!${randomBytes(12).toString('base64url')}`;
+const testEncryptionKey = randomBytes(24).toString('base64url');
+
 before(async () => {
   postgres = await startTestPostgres();
   db = createDatabase(postgres.url);
@@ -58,7 +62,7 @@ before(async () => {
     DATABASE_URL: postgres.url,
     MEDIA_DIRECTORY: media,
     OTP_SENDER_MODE: 'none',
-    SETTINGS_ENCRYPTION_KEY: 'test-encryption-key-at-least-32-chars!!',
+    SETTINGS_ENCRYPTION_KEY: testEncryptionKey,
   });
   app = await createApp(cfg, db);
   adminToken = await seedAccount('Admin SMS', null, 'admin.sms@example.com', 'admin', [...ADMIN_PERMISSIONS]);
@@ -72,18 +76,21 @@ after(async () => {
 });
 
 test('secret-box encrypts and decrypts with AES-256-GCM', () => {
-  const ct = encryptSecret('super-secret-pass', 'key-material-1234567890');
+  const secretVal = randomBytes(12).toString('base64url');
+  const keyMat = randomBytes(16).toString('base64url');
+  const otherKey = randomBytes(16).toString('base64url');
+  const ct = encryptSecret(secretVal, keyMat);
   assert.ok(ct.startsWith('v1:'));
-  assert.ok(!ct.includes('super-secret-pass'));
-  assert.equal(decryptSecret(ct, 'key-material-1234567890'), 'super-secret-pass');
-  assert.equal(decryptSecret(ct, 'wrong-key-material-1234'), '');
+  assert.ok(!ct.includes(secretVal));
+  assert.equal(decryptSecret(ct, keyMat), secretVal);
+  assert.equal(decryptSecret(ct, otherKey), '');
 });
 
 test('Dynamic SMS Cloud Server & SIM config: encrypted storage, no secret leak, live OTP & test SMS', async () => {
   const regDisabled = await send('POST', '/auth/register', undefined, {
     phone: '0981112233',
     displayName: 'Người dân test 1',
-    password: 'StrongPass#2026User',
+    password: testUserPassword,
   });
   assert.equal(regDisabled.statusCode, 503);
   assert.equal(regDisabled.json().code, 'SMS_PROVIDER_NOT_CONFIGURED');
@@ -102,7 +109,7 @@ test('Dynamic SMS Cloud Server & SIM config: encrypted storage, no secret leak, 
     otpEnabled: true,
     gatewayApiUrl: 'https://user:pass@api.sms-gate.app/3rdparty/v1/messages',
     gatewayUsername: 'my-cloud-user',
-    gatewayPassword: 'cloud-pass-987654',
+    gatewayPassword: testGatewayPassword,
     gatewaySimNumber: 2,
     sendReplies: true,
   });
@@ -118,7 +125,7 @@ test('Dynamic SMS Cloud Server & SIM config: encrypted storage, no secret leak, 
     otpEnabled: true,
     gatewayApiUrl: 'https://api.sms-gate.app/3rdparty/v1/messages',
     gatewayUsername: 'my-cloud-user',
-    gatewayPassword: 'cloud-pass-987654',
+    gatewayPassword: testGatewayPassword,
     gatewaySimNumber: 2,
     sendReplies: true,
   });
@@ -132,7 +139,7 @@ test('Dynamic SMS Cloud Server & SIM config: encrypted storage, no secret leak, 
   // Verify DB stores encrypted password, not plaintext
   const rawRow = await db.pool.query("SELECT value FROM system_settings WHERE key='sms_settings'");
   const storedText = JSON.stringify(rawRow.rows[0].value);
-  assert.ok(!storedText.includes('cloud-pass-987654'));
+  assert.ok(!storedText.includes(testGatewayPassword));
   assert.ok(rawRow.rows[0].value.gatewayPasswordEnc.startsWith('v1:'));
 
   // Updating another field without gatewayPassword preserves password
@@ -184,7 +191,7 @@ test('Dynamic SMS Cloud Server & SIM config: encrypted storage, no secret leak, 
     const regEnabled = await send('POST', '/auth/register', undefined, {
       phone: '0981112233',
       displayName: 'Người dân test 1',
-      password: 'StrongPass#2026User',
+      password: testUserPassword,
     });
     assert.equal(regEnabled.statusCode, 201, regEnabled.body);
     assert.equal(regEnabled.json().verification, 'pending');
@@ -195,7 +202,7 @@ test('Dynamic SMS Cloud Server & SIM config: encrypted storage, no secret leak, 
     assert.equal(testCall.url, 'https://api.sms-gate.app/3rdparty/v1/messages');
     assert.equal(
       testCall.auth,
-      'Basic ' + Buffer.from('my-cloud-user:cloud-pass-987654').toString('base64'),
+      'Basic ' + Buffer.from(`my-cloud-user:${testGatewayPassword}`).toString('base64'),
     );
     assert.equal(testCall.body.simNumber, 1);
     assert.equal(otpCall.body.simNumber, 1);
