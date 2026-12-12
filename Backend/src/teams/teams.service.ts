@@ -90,7 +90,7 @@ export class TeamsService {
   }
 
   async registerTeam(input: unknown) {
-    if (!this.auth.isVerificationConfigured()) {
+    if (!(await this.auth.isVerificationConfigured())) {
       await this.auth.startVerification('unconfigured', 'unconfigured');
     }
     const data = registerTeamSchema.parse(input);
@@ -100,7 +100,7 @@ export class TeamsService {
 
     const existing = await this.db.pool.query('SELECT id, phone_verified_at FROM accounts WHERE phone=$1', [phone]);
     if (existing.rowCount) {
-      if (this.auth.hasOtpSender()) {
+      if (await this.auth.hasOtpSender()) {
         const otpMeta = await this.auth.issueRegistrationOtp(phone, !existing.rows[0].phone_verified_at);
         return { accepted: true, verification: 'pending', ...otpMeta };
       }
@@ -130,7 +130,7 @@ export class TeamsService {
       );
     });
 
-    if (this.auth.hasOtpSender()) {
+    if (await this.auth.hasOtpSender()) {
       const otpMeta = await this.auth.issueRegistrationOtp(phone, true);
       return { accepted: true, verification: 'pending', ...otpMeta };
     }

@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Check, FileWarning, Plus, RefreshCw, Save, Trash2 } from 'lucide-react';
+import { Check, Copy, FileWarning, Plus, RefreshCw, Save, Send, Smartphone, Trash2 } from 'lucide-react';
 import { useAuth } from '../components/AuthProvider';
 import { PaginationBar } from '../components/PaginationBar';
 import { StatusBadge } from '../components/StatusBadge';
-import { adminApi, ApiClientError } from '../lib/api';
+import { adminApi, API_BASE_URL, ApiClientError } from '../lib/api';
 import { formatDateTime } from '../lib/vietnam';
 import type { OfflineConflictItem, OtpLimits, SmsQueueItem, SmsSettings, UnifiedAuditItem } from '../types/api';
 
@@ -37,7 +37,20 @@ export function SettingsPage() {
     requirePin: true,
     gatewayPhone: '',
     webhookEnabled: true,
+    otpEnabled: false,
+    gatewayApiUrl: 'https://api.sms-gate.app/3rdparty/v1/messages',
+    gatewayUsername: '',
+    hasGatewayPassword: false,
+    gatewaySimNumber: null,
+    sendReplies: false,
+    webhookMode: 'none',
+    webhookSecretConfigured: false,
   });
+  const [gatewayPasswordInput, setGatewayPasswordInput] = useState('');
+  const [clearGatewayPassword, setClearGatewayPassword] = useState(false);
+  const [testPhone, setTestPhone] = useState('');
+  const [sendingTestSms, setSendingTestSms] = useState(false);
+  const [copiedWebhook, setCopiedWebhook] = useState(false);
   const [savingConfig, setSavingConfig] = useState(false);
 
   // SMS Queue paginated 50
@@ -138,12 +151,29 @@ export function SettingsPage() {
     setError(null);
     setNotice(null);
     try {
-      await Promise.all([
+      const [, otpRes, smsRes] = await Promise.all([
         adminApi.updateCatalogs(reliefTypes, urgencyLevels),
         adminApi.updateOtpLimits(otp),
-        adminApi.updateSmsSettings(smsSettings),
+        adminApi.updateSmsSettings({
+          maxPerHour: smsSettings.maxPerHour,
+          maxPerDay: smsSettings.maxPerDay,
+          requirePin: smsSettings.requirePin,
+          gatewayPhone: smsSettings.gatewayPhone,
+          webhookEnabled: smsSettings.webhookEnabled,
+          otpEnabled: smsSettings.otpEnabled,
+          gatewayApiUrl: smsSettings.gatewayApiUrl,
+          gatewayUsername: smsSettings.gatewayUsername,
+          gatewayPassword: gatewayPasswordInput.trim() || undefined,
+          clearGatewayPassword: clearGatewayPassword || undefined,
+          gatewaySimNumber: smsSettings.gatewaySimNumber,
+          sendReplies: smsSettings.sendReplies,
+        }),
       ]);
-      setNotice('Đã lưu danh mục, giới hạn OTP và cấu hình SMS.');
+      setOtp(otpRes);
+      setSmsSettings(smsRes);
+      setGatewayPasswordInput('');
+      setClearGatewayPassword(false);
+      setNotice('Đã lưu danh mục, giới hạn OTP và cấu hình Cloud Server SMS / SIM.');
     } catch (err) {
       setError(err instanceof ApiClientError ? err.message : 'Lưu cấu hình thất bại.');
     } finally {
@@ -310,8 +340,9 @@ export function SettingsPage() {
                   <input type="number" value={smsSettings.maxPerDay} onChange={e => setSmsSettings({ ...smsSettings, maxPerDay: Number(e.target.value) })} className="w-full rounded-xl border border-slate-200 px-3 py-1.5 text-sm" />
                 </label>
                 <label className="col-span-2 space-y-1">
-                  <span className="font-semibold text-slate-600">Số Gateway SMS dự phòng</span>
-                  <input type="text" value={smsSettings.gatewayPhone} onChange={e => setSmsSettings({ ...smsSettings, gatewayPhone: e.target.value })} placeholder="+84..." className="w-full rounded-xl border border-slate-200 px-3 py-1.5 text-sm" />
+                  <span className="font-semibold text-slate-600">Số SĐT SIM Tổng đài nhận SOS & phát OTP</span>
+                  <input type="text" value={smsSettings.gatewayPhone} onChange={e => setSmsSettings({ ...smsSettings, gatewayPhone: e.target.value })} placeholder="+84912345678" className="w-full rounded-xl border border-slate-200 px-3 py-1.5 text-sm" />
+                  <span className="block text-[11px] text-slate-400">Khi đổi SIM hoặc giao cho đơn vị khác, sửa số tại đây — app người dân tự cập nhật khi có mạng.</span>
                 </label>
               </div>
               <div className="flex flex-wrap gap-4 text-xs font-medium text-slate-700">
@@ -323,6 +354,153 @@ export function SettingsPage() {
                   <input type="checkbox" checked={smsSettings.webhookEnabled} onChange={e => setSmsSettings({ ...smsSettings, webhookEnabled: e.target.checked })} className="h-4 w-4 accent-teal-700" />
                   Bật tiếp nhận Webhook SMS
                 </label>
+              </div>
+            </div>
+
+            <div className="lg:col-span-2 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="flex items-center gap-2 text-base font-bold text-slate-900">
+                    <Smartphone className="h-4 w-4 text-teal-700" />
+                    Cấu hình Cloud Server SMS Gateway (capcom6) & Chọn SIM
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Chỉnh ngay trên Web Admin khi đổi máy Android, đổi SIM hoặc chuyển giao hệ thống (không cần khởi động lại server).
+                  </p>
+                </div>
+                <span className={`rounded-full px-3 py-1 text-xs font-semibold ${smsSettings.otpEnabled ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-600'}`}>
+                  {smsSettings.otpEnabled ? 'Đang bật gửi OTP thật' : 'Đang tắt gửi OTP'}
+                </span>
+              </div>
+
+              <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-4 text-xs">
+                <label className="md:col-span-2 space-y-1">
+                  <span className="font-semibold text-slate-600">API URL Cloud Server</span>
+                  <input
+                    type="url"
+                    value={smsSettings.gatewayApiUrl}
+                    onChange={e => setSmsSettings({ ...smsSettings, gatewayApiUrl: e.target.value })}
+                    placeholder="https://api.sms-gate.app/3rdparty/v1/messages"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-1.5 text-sm font-mono"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="font-semibold text-slate-600">Username Cloud Server</span>
+                  <input
+                    type="text"
+                    value={smsSettings.gatewayUsername}
+                    onChange={e => setSmsSettings({ ...smsSettings, gatewayUsername: e.target.value })}
+                    placeholder="username trong app SMS Gateway"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-1.5 text-sm"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="font-semibold text-slate-600">Chọn SIM gửi đi</span>
+                  <select
+                    value={smsSettings.gatewaySimNumber === null ? '' : String(smsSettings.gatewaySimNumber)}
+                    onChange={e => setSmsSettings({ ...smsSettings, gatewaySimNumber: e.target.value === '1' ? 1 : e.target.value === '2' ? 2 : null })}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-1.5 text-sm"
+                  >
+                    <option value="">Mặc định trên máy</option>
+                    <option value="1">SIM 1</option>
+                    <option value="2">SIM 2</option>
+                  </select>
+                </label>
+
+                <label className="md:col-span-2 space-y-1">
+                  <span className="font-semibold text-slate-600">
+                    Password Cloud Server {smsSettings.hasGatewayPassword && !clearGatewayPassword ? '(đã lưu bảo mật AES-256)' : ''}
+                  </span>
+                  <input
+                    type="password"
+                    autoComplete="new-password"
+                    value={gatewayPasswordInput}
+                    disabled={clearGatewayPassword}
+                    onChange={e => setGatewayPasswordInput(e.target.value)}
+                    placeholder={smsSettings.hasGatewayPassword ? 'Để trống nếu giữ nguyên mật khẩu hiện tại' : 'Nhập mật khẩu Cloud Server'}
+                    className="w-full rounded-xl border border-slate-200 px-3 py-1.5 text-sm disabled:bg-slate-50"
+                  />
+                </label>
+
+                <div className="md:col-span-2 flex flex-wrap items-end gap-4 pb-1 text-xs font-medium text-slate-700">
+                  <label className="flex items-center gap-2">
+                    <input type="checkbox" checked={smsSettings.otpEnabled} onChange={e => setSmsSettings({ ...smsSettings, otpEnabled: e.target.checked })} className="h-4 w-4 accent-teal-700" />
+                    Bật gửi OTP đăng ký / khôi phục MK
+                  </label>
+                  <label className="flex items-center gap-2">
+                    <input type="checkbox" checked={smsSettings.sendReplies} onChange={e => setSmsSettings({ ...smsSettings, sendReplies: e.target.checked })} className="h-4 w-4 accent-teal-700" />
+                    Tự động nhắn SMS xác nhận lại SOS
+                  </label>
+                  {smsSettings.hasGatewayPassword && (
+                    <label className="flex items-center gap-2 text-red-700">
+                      <input type="checkbox" checked={clearGatewayPassword} onChange={e => setClearGatewayPassword(e.target.checked)} className="h-4 w-4 accent-red-600" />
+                      Xóa mật khẩu đã lưu
+                    </label>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid gap-4 border-t border-slate-100 pt-4 md:grid-cols-2">
+                <div className="rounded-xl bg-slate-50 p-3 text-xs space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-slate-700">URL Webhook nhận SMS mất mạng (dán vào app capcom6)</span>
+                    <span className={`rounded px-2 py-0.5 text-[11px] font-semibold ${smsSettings.webhookSecretConfigured ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
+                      {smsSettings.webhookMode} {smsSettings.webhookSecretConfigured ? '• Đã có Secret' : '• Chưa có Secret'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <code className="flex-1 truncate rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-[11px] text-slate-700">
+                      {(API_BASE_URL.startsWith('http') ? API_BASE_URL : `${window.location.origin}${API_BASE_URL}`)}/webhooks/sms/inbound
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const url = `${API_BASE_URL.startsWith('http') ? API_BASE_URL : `${window.location.origin}${API_BASE_URL}`}/webhooks/sms/inbound`;
+                        void navigator.clipboard.writeText(url);
+                        setCopiedWebhook(true);
+                        setTimeout(() => setCopiedWebhook(false), 2000);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                    >
+                      {copiedWebhook ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
+                      {copiedWebhook ? 'Đã chép' : 'Copy'}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="rounded-xl bg-slate-50 p-3 text-xs space-y-1.5">
+                  <span className="block font-semibold text-slate-700">Kiểm tra gửi SMS thử nghiệm (nhớ Lưu cấu hình trước)</span>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={testPhone}
+                      onChange={e => setTestPhone(e.target.value)}
+                      placeholder="Nhập SĐT nhận tin test (vd: 0912345678)"
+                      className="flex-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs"
+                    />
+                    <button
+                      type="button"
+                      disabled={sendingTestSms || !testPhone.trim()}
+                      onClick={async () => {
+                        setSendingTestSms(true);
+                        setError(null);
+                        setNotice(null);
+                        try {
+                          const res = await adminApi.sendTestSms(testPhone.trim());
+                          setNotice(`Đã gửi SMS kiểm tra tới ${res.phone} thành công.`);
+                        } catch (err) {
+                          setError(err instanceof ApiClientError ? err.message : 'Gửi SMS thử nghiệm thất bại.');
+                        } finally {
+                          setSendingTestSms(false);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+                    >
+                      <Send className="h-3.5 w-3.5" />
+                      {sendingTestSms ? 'Đang gửi...' : 'Gửi thử'}
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
           </div>

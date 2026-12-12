@@ -139,7 +139,7 @@ export class AuthService {
     return { token, expiresAt: expiresAt.toISOString(), account: this.actor(row) };
   }
   async register(input: unknown, ip = '127.0.0.1') {
-    if (this.verifier instanceof NotConfiguredPhoneVerifier) {
+    if (!(await this.isVerificationConfigured())) {
       await this.verifier.start('unconfigured', 'unconfigured');
     }
 
@@ -177,7 +177,7 @@ export class AuthService {
     validatePassword(data.password, phone, data.phone);
 
     const existing = await this.db.pool.query('SELECT id, phone_verified_at FROM accounts WHERE phone=$1', [phone]);
-    if (this.verifier.sendOtp) {
+    if (await this.hasOtpSender()) {
       const canSend = !existing.rowCount || !existing.rows[0].phone_verified_at;
       if (!existing.rowCount) {
         const accountId = randomUUID();
@@ -212,11 +212,18 @@ export class AuthService {
   public async issueRegistrationOtp(phone: string, shouldPersist: boolean) {
     return this.issueOtp(phone, 'register', shouldPersist);
   }
-  public hasOtpSender() {
+  public async hasOtpSender() {
+    if (this.verifier.isOtpReady) {
+      return this.verifier.isOtpReady();
+    }
     return !!this.verifier.sendOtp;
   }
-  public isVerificationConfigured() {
-    return !(this.verifier instanceof NotConfiguredPhoneVerifier);
+  public async isVerificationConfigured() {
+    if (this.verifier instanceof NotConfiguredPhoneVerifier) return false;
+    if (this.verifier.isOtpReady) {
+      return this.verifier.isOtpReady();
+    }
+    return true;
   }
   public async startVerification(accountId: string, phone: string) {
     return this.verifier.start(accountId, phone);
@@ -251,7 +258,7 @@ export class AuthService {
     return data;
   }
   private async issueOtp(phone: string, purpose: OtpPurpose, shouldPersist: boolean) {
-    if (!this.verifier.sendOtp) {
+    if (!(await this.hasOtpSender()) || !this.verifier.sendOtp) {
       throw new ApiError(503, 'SMS_PROVIDER_NOT_CONFIGURED', 'Chức năng gửi OTP chưa được cấu hình.');
     }
     const limits = await this.getOtpLimits();
@@ -333,7 +340,7 @@ export class AuthService {
     return row.id as string;
   }
   async resendOtp(input: unknown) {
-    if (!this.verifier.sendOtp) {
+    if (!(await this.hasOtpSender())) {
       throw new ApiError(503, 'SMS_PROVIDER_NOT_CONFIGURED', 'Chức năng gửi OTP chưa được cấu hình.');
     }
     const data = z.object({
@@ -352,7 +359,7 @@ export class AuthService {
     return { accepted: true, ...otpMeta };
   }
   async verifyOtp(input: unknown) {
-    if (!this.verifier.sendOtp) {
+    if (!(await this.hasOtpSender())) {
       throw new ApiError(503, 'SMS_PROVIDER_NOT_CONFIGURED', 'Chức năng xác minh số điện thoại chưa bật ở bản này.');
     }
     const data = z.object({
@@ -368,7 +375,7 @@ export class AuthService {
     return { verified: true };
   }
   async requestPasswordRecovery(input: unknown, ip = '127.0.0.1') {
-    if (!this.verifier.sendOtp) {
+    if (!(await this.hasOtpSender())) {
       throw new ApiError(503, 'SMS_PROVIDER_NOT_CONFIGURED', 'Chức năng khôi phục mật khẩu qua OTP chưa được cấu hình.');
     }
     const data = z.object({ phone: z.string().min(1).max(40) }).strict().parse(input);
@@ -391,7 +398,7 @@ export class AuthService {
     return { accepted: true, verification: 'pending', ...otpMeta };
   }
   async confirmPasswordRecovery(input: unknown) {
-    if (!this.verifier.sendOtp) {
+    if (!(await this.hasOtpSender())) {
       throw new ApiError(503, 'SMS_PROVIDER_NOT_CONFIGURED', 'Chức năng khôi phục mật khẩu qua OTP chưa được cấu hình.');
     }
     const data = z.object({

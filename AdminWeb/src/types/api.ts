@@ -248,6 +248,29 @@ export interface SmsSettings {
   requirePin: boolean;
   gatewayPhone: string;
   webhookEnabled: boolean;
+  otpEnabled: boolean;
+  gatewayApiUrl: string;
+  gatewayUsername: string;
+  hasGatewayPassword: boolean;
+  gatewaySimNumber: 1 | 2 | null;
+  sendReplies: boolean;
+  webhookMode: 'none' | 'simulator' | 'webhook';
+  webhookSecretConfigured: boolean;
+}
+
+export interface SmsSettingsUpdateInput {
+  maxPerHour: number;
+  maxPerDay: number;
+  requirePin: boolean;
+  gatewayPhone: string;
+  webhookEnabled: boolean;
+  otpEnabled: boolean;
+  gatewayApiUrl: string;
+  gatewayUsername: string;
+  gatewayPassword?: string;
+  clearGatewayPassword?: boolean;
+  gatewaySimNumber: 1 | 2 | null;
+  sendReplies: boolean;
 }
 
 export interface SmsQueueItem {

@@ -7,6 +7,7 @@ import { Database } from '../common/database.js';
 import { ApiError } from '../common/errors.js';
 import { DEFAULT_PAGE_SIZE, normalizePageLimit } from '../common/pagination.js';
 import { PushService } from '../common/push.service.js';
+import { decryptSecret, encryptSecret, resolveSettingsKeyMaterial } from '../common/secret-box.js';
 import { reliefTypes, urgencyLevels } from '../requests/schemas.js';
 import { AndroidSmsGatewayClient } from './sms-gateway.client.js';
 
@@ -24,15 +25,78 @@ export interface SmsSettings {
   requirePin: boolean;
   gatewayPhone: string;
   webhookEnabled: boolean;
+  otpEnabled: boolean;
+  gatewayApiUrl: string;
+  gatewayUsername: string;
+  hasGatewayPassword: boolean;
+  gatewaySimNumber: number | null;
+  sendReplies: boolean;
+  webhookMode: 'none' | 'simulator' | 'webhook';
+  webhookSecretConfigured: boolean;
 }
 
-const DEFAULT_SMS_SETTINGS: SmsSettings = {
-  maxPerHour: 3,
-  maxPerDay: 10,
-  requirePin: false,
-  gatewayPhone: '',
-  webhookEnabled: true,
-};
+interface StoredSmsSettings {
+  maxPerHour?: number;
+  maxPerDay?: number;
+  requirePin?: boolean;
+  gatewayPhone?: string;
+  webhookEnabled?: boolean;
+  otpEnabled?: boolean;
+  gatewayApiUrl?: string;
+  gatewayUsername?: string;
+  gatewayPasswordEnc?: string;
+  gatewayPasswordCleared?: boolean;
+  gatewaySimNumber?: number | null;
+  sendReplies?: boolean;
+}
+
+const DEFAULT_GATEWAY_API_URL = 'https://api.sms-gate.app/3rdparty/v1/messages';
+
+function isPrivateOrLocalHostname(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (
+    host === 'localhost' ||
+    host === '0.0.0.0' ||
+    host === '::1' ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal')
+  ) {
+    return true;
+  }
+  const m = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (!m) return false;
+  const [a, b] = [Number(m[1]), Number(m[2])];
+  if (a === 10 || a === 127 || a === 0) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  return false;
+}
+
+function validateGatewayApiUrl(rawUrl: string, isProd: boolean): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return DEFAULT_GATEWAY_API_URL;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new ApiError(422, 'INVALID_GATEWAY_URL', 'Địa chỉ API SMS Gateway chưa đúng định dạng URL.');
+  }
+  if (parsed.username || parsed.password) {
+    throw new ApiError(422, 'INVALID_GATEWAY_URL', 'Không nhúng tài khoản/mật khẩu trực tiếp vào URL Gateway.');
+  }
+  if (isProd) {
+    if (parsed.protocol !== 'https:') {
+      throw new ApiError(422, 'INVALID_GATEWAY_URL', 'Môi trường vận hành bắt buộc dùng HTTPS cho URL SMS Gateway.');
+    }
+    if (isPrivateOrLocalHostname(parsed.hostname)) {
+      throw new ApiError(422, 'INVALID_GATEWAY_URL', 'Không được trỏ URL SMS Gateway về địa chỉ mạng nội bộ.');
+    }
+  } else if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new ApiError(422, 'INVALID_GATEWAY_URL', 'URL SMS Gateway phải dùng giao thức HTTP hoặc HTTPS.');
+  }
+  return parsed.toString();
+}
 
 const smsSettingsSchema = z.object({
   maxPerHour: z.coerce.number().int().min(1).max(60),
@@ -40,6 +104,13 @@ const smsSettingsSchema = z.object({
   requirePin: z.boolean(),
   gatewayPhone: z.string().trim().max(30).default(''),
   webhookEnabled: z.boolean(),
+  otpEnabled: z.boolean().optional(),
+  gatewayApiUrl: z.string().trim().max(500).optional(),
+  gatewayUsername: z.string().trim().max(120).optional(),
+  gatewayPassword: z.string().max(256).optional(),
+  clearGatewayPassword: z.boolean().optional(),
+  gatewaySimNumber: z.union([z.literal(1), z.literal(2), z.null()]).optional(),
+  sendReplies: z.boolean().optional(),
 }).strict().refine(v => v.maxPerDay >= v.maxPerHour, 'Giới hạn mỗi ngày phải lớn hơn hoặc bằng giới hạn mỗi giờ.');
 
 function foldAscii(text: string): string {
@@ -250,14 +321,93 @@ export class SmsService {
     return catalogUrgencies[catalogUrgencies.length - 1] ?? parsedUrgency;
   }
 
-  async getSettings(): Promise<SmsSettings> {
+  private async readStoredSettings(): Promise<StoredSmsSettings> {
     const res = await this.db.pool.query(
       "SELECT value FROM system_settings WHERE key='sms_settings'"
     );
+    return (res.rows[0]?.value ?? {}) as StoredSmsSettings;
+  }
+
+  private resolveRuntimeConfig(stored: StoredSmsSettings) {
+    const isProd = this.config.NODE_ENV === 'production';
+    const rawUrl = (stored.gatewayApiUrl ?? this.config.SMS_GATEWAY_API_URL) || DEFAULT_GATEWAY_API_URL;
+    let gatewayPassword = '';
+    if (stored.gatewayPasswordEnc) {
+      gatewayPassword = decryptSecret(stored.gatewayPasswordEnc, resolveSettingsKeyMaterial(this.config));
+    } else if (!stored.gatewayPasswordCleared) {
+      gatewayPassword = this.config.SMS_GATEWAY_PASSWORD || '';
+    }
+    const gatewayUsername = (stored.gatewayUsername ?? this.config.SMS_GATEWAY_USERNAME ?? '').trim();
+    const gatewaySimNumber = stored.gatewaySimNumber !== undefined
+      ? stored.gatewaySimNumber
+      : (this.config.SMS_GATEWAY_SIM_NUMBER ?? null);
+
     return {
-      ...DEFAULT_SMS_SETTINGS,
-      ...(res.rows[0]?.value ?? {}),
+      maxPerHour: Number(stored.maxPerHour ?? 3),
+      maxPerDay: Number(stored.maxPerDay ?? 10),
+      requirePin: stored.requirePin ?? false,
+      gatewayPhone: (stored.gatewayPhone ?? this.config.SMS_GATEWAY_PHONE ?? '').trim(),
+      webhookEnabled: stored.webhookEnabled ?? true,
+      otpEnabled: stored.otpEnabled ?? (this.config.OTP_SENDER_MODE === 'sms_gateway'),
+      gatewayApiUrl: validateGatewayApiUrl(rawUrl, isProd),
+      gatewayUsername,
+      gatewayPassword,
+      gatewaySimNumber,
+      sendReplies: stored.sendReplies ?? this.config.SMS_GATEWAY_SEND_REPLIES,
     };
+  }
+
+  private toAdminView(runtime: ReturnType<SmsService['resolveRuntimeConfig']>): SmsSettings {
+    return {
+      maxPerHour: runtime.maxPerHour,
+      maxPerDay: runtime.maxPerDay,
+      requirePin: runtime.requirePin,
+      gatewayPhone: runtime.gatewayPhone,
+      webhookEnabled: runtime.webhookEnabled,
+      otpEnabled: runtime.otpEnabled,
+      gatewayApiUrl: runtime.gatewayApiUrl,
+      gatewayUsername: runtime.gatewayUsername,
+      hasGatewayPassword: runtime.gatewayPassword.length > 0,
+      gatewaySimNumber: runtime.gatewaySimNumber,
+      sendReplies: runtime.sendReplies,
+      webhookMode: this.config.SMS_WEBHOOK_MODE,
+      webhookSecretConfigured: this.config.SMS_WEBHOOK_SECRET.length > 0,
+    };
+  }
+
+  async getSettings(): Promise<SmsSettings> {
+    const stored = await this.readStoredSettings();
+    return this.toAdminView(this.resolveRuntimeConfig(stored));
+  }
+
+  async resolveOtpGatewayClient(): Promise<AndroidSmsGatewayClient | null> {
+    const stored = await this.readStoredSettings();
+    const runtime = this.resolveRuntimeConfig(stored);
+    if (!runtime.otpEnabled) return null;
+    if (runtime.gatewayApiUrl && runtime.gatewayUsername && runtime.gatewayPassword) {
+      return new AndroidSmsGatewayClient({
+        apiUrl: runtime.gatewayApiUrl,
+        username: runtime.gatewayUsername,
+        password: runtime.gatewayPassword,
+        simNumber: runtime.gatewaySimNumber ?? undefined,
+      });
+    }
+    return this.gatewayClient ?? null;
+  }
+
+  private async resolveReplyGatewayClient(): Promise<AndroidSmsGatewayClient | null> {
+    const stored = await this.readStoredSettings();
+    const runtime = this.resolveRuntimeConfig(stored);
+    if (!runtime.sendReplies) return null;
+    if (runtime.gatewayApiUrl && runtime.gatewayUsername && runtime.gatewayPassword) {
+      return new AndroidSmsGatewayClient({
+        apiUrl: runtime.gatewayApiUrl,
+        username: runtime.gatewayUsername,
+        password: runtime.gatewayPassword,
+        simNumber: runtime.gatewaySimNumber ?? undefined,
+      });
+    }
+    return this.gatewayClient ?? null;
   }
 
   async adminGetSettings(actor: Actor): Promise<SmsSettings> {
@@ -268,13 +418,76 @@ export class SmsService {
   async adminUpdateSettings(actor: Actor, input: unknown): Promise<SmsSettings> {
     requireAdmin(actor, 'settings:manage');
     const data = smsSettingsSchema.parse(input);
+    const prev = await this.readStoredSettings();
+    const isProd = this.config.NODE_ENV === 'production';
+
+    const nextStored: StoredSmsSettings = {
+      ...prev,
+      maxPerHour: data.maxPerHour,
+      maxPerDay: data.maxPerDay,
+      requirePin: data.requirePin,
+      gatewayPhone: data.gatewayPhone,
+      webhookEnabled: data.webhookEnabled,
+      otpEnabled: data.otpEnabled ?? prev.otpEnabled ?? (this.config.OTP_SENDER_MODE === 'sms_gateway'),
+      gatewayApiUrl: data.gatewayApiUrl !== undefined
+        ? validateGatewayApiUrl(data.gatewayApiUrl, isProd)
+        : (prev.gatewayApiUrl ?? (this.config.SMS_GATEWAY_API_URL || DEFAULT_GATEWAY_API_URL)),
+      gatewayUsername: data.gatewayUsername !== undefined
+        ? data.gatewayUsername
+        : (prev.gatewayUsername ?? this.config.SMS_GATEWAY_USERNAME ?? ''),
+      gatewaySimNumber: data.gatewaySimNumber !== undefined
+        ? data.gatewaySimNumber
+        : (prev.gatewaySimNumber ?? this.config.SMS_GATEWAY_SIM_NUMBER ?? null),
+      sendReplies: data.sendReplies ?? prev.sendReplies ?? this.config.SMS_GATEWAY_SEND_REPLIES,
+    };
+
+    if (data.clearGatewayPassword) {
+      delete nextStored.gatewayPasswordEnc;
+      nextStored.gatewayPasswordCleared = true;
+    } else if (data.gatewayPassword && data.gatewayPassword.trim().length > 0) {
+      nextStored.gatewayPasswordEnc = encryptSecret(
+        data.gatewayPassword.trim(),
+        resolveSettingsKeyMaterial(this.config),
+      );
+      nextStored.gatewayPasswordCleared = false;
+    }
+
     await this.db.pool.query(
       `INSERT INTO system_settings(key, value, updated_by, updated_at)
        VALUES('sms_settings', $1::jsonb, $2, clock_timestamp())
        ON CONFLICT (key) DO UPDATE SET value=$1::jsonb, updated_by=$2, updated_at=clock_timestamp()`,
-      [JSON.stringify(data), actor.id]
+      [JSON.stringify(nextStored), actor.id]
     );
-    return data;
+    return this.toAdminView(this.resolveRuntimeConfig(nextStored));
+  }
+
+  async sendTestSms(actor: Actor, input: unknown) {
+    requireAdmin(actor, 'settings:manage');
+    const body = z.object({
+      phone: z.string().trim().min(6).max(40),
+      message: z.string().trim().min(1).max(300).optional(),
+    }).strict().parse(input);
+    const phone = normalizePhone(body.phone);
+    const stored = await this.readStoredSettings();
+    const runtime = this.resolveRuntimeConfig(stored);
+    const client = (runtime.gatewayApiUrl && runtime.gatewayUsername && runtime.gatewayPassword)
+      ? new AndroidSmsGatewayClient({
+          apiUrl: runtime.gatewayApiUrl,
+          username: runtime.gatewayUsername,
+          password: runtime.gatewayPassword,
+          simNumber: runtime.gatewaySimNumber ?? undefined,
+        })
+      : this.gatewayClient;
+    if (!client) {
+      throw new ApiError(
+        503,
+        'SMS_PROVIDER_NOT_CONFIGURED',
+        'Chưa cấu hình đủ URL, Username và Password của Cloud Server SMS Gateway.'
+      );
+    }
+    const text = body.message ?? '[CuuTroLuLut] Kiem tra ket noi SMS Gateway va SIM thanh cong.';
+    await client.sendSms(phone, text);
+    return { sent: true, phone };
   }
 
   async getClientConfig(actor: Actor) {
@@ -319,8 +532,9 @@ export class SmsService {
        VALUES($1, 'outbound', $2, $3, 'sent', $4)`,
       [randomUUID(), phone, body, requestId]
     );
-    if (this.gatewayClient && this.config.SMS_GATEWAY_SEND_REPLIES) {
-      this.gatewayClient.sendSms(phone, body).catch(err => {
+    const client = await this.resolveReplyGatewayClient();
+    if (client) {
+      client.sendSms(phone, body).catch(err => {
         console.warn('Không gửi được SMS phản hồi qua Android SMS Gateway:', err instanceof Error ? err.message : String(err));
       });
     }
