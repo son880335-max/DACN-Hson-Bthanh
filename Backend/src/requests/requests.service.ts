@@ -318,7 +318,7 @@ export class RequestsService {
     const outcomeRow = outcomeRes.rows[0];
     const feedbackRow = feedbackRes.rows[0];
     return { ...this.summary(row), data: row.data,
-      contact: { name: owner.rows[0].display_name, phone: owner.rows[0].phone },
+      contact: { name: owner.rows[0].display_name, phone: owner.rows[0].phone ?? '' },
       reviewReason: row.review_reason, clientActionAt: new Date(row.client_action_at).toISOString(),
       receivedAt: new Date(row.received_at).toISOString(),
       clockDifferenceSeconds: Math.round((new Date(row.client_action_at).getTime() - new Date(row.received_at).getTime()) / 1000),
@@ -426,7 +426,7 @@ export class RequestsService {
       await recordBatchAccessAudit(this.db, actor, rows.map(r => r.id), 'list_contact_view');
     }
     return { items: rows.map(r => ({ ...this.summary(r), address: r.data.address,
-      ...(actor.role === 'admin' ? { contact: { name: r.display_name, phone: r.phone } } : {}) })),
+      ...(actor.role === 'admin' ? { contact: { name: r.display_name, phone: r.phone ?? '' } } : {}) })),
       nextCursor: result.rows.length > pageSize ? rows.at(-1).id : null };
   }
   async similar(actor: Actor, id: string) {

@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../core/widgets/app_button.dart';
-import '../../admin/screens/m01_admin_login_screen.dart';
 import '../../rescue/screens/r01_rescue_login_screen.dart';
 import 'a02_citizen_login_screen.dart';
 import 'a03_citizen_register_screen.dart';
@@ -249,49 +248,6 @@ class A01RoleSelectionScreen extends StatelessWidget {
                           },
                         ),
                       ],
-                    ),
-                  ),
-
-                  const SizedBox(height: 28),
-
-                  // DISCRETE FOOTER: CỔNG ĐIỀU PHỐI BAN CHỈ HUY (Admin Portal)
-                  Center(
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(8),
-                      onTap: () {
-                        Navigator.of(context).push(
-                          MaterialPageRoute(
-                            builder: (_) => const M01AdminLoginScreen(),
-                          ),
-                        );
-                      },
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 10,
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            const Icon(
-                              Icons.lock_outline,
-                              size: 14,
-                              color: AppColors.textMuted,
-                            ),
-                            const SizedBox(width: 6),
-                            Flexible(
-                              child: Text(
-                                'Dành cho quản trị viên',
-                                style: AppTypography.secondary.copyWith(
-                                  fontSize: 12,
-                                  color: AppColors.textMuted,
-                                  decoration: TextDecoration.underline,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
                     ),
                   ),
 

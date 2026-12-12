@@ -3,7 +3,7 @@ import { Readable } from 'node:stream';
 import { hash } from '@node-rs/argon2';
 import { PoolClient } from 'pg';
 import { z } from 'zod';
-import { Actor, ADMIN_PERMISSIONS, AuthService, normalizePhone, passwordOptions, requireAdmin, requireRole } from '../auth/auth.service.js';
+import { Actor, ADMIN_PERMISSIONS, AuthService, normalizeEmail, normalizePhone, passwordOptions, requireAdmin, requireRole } from '../auth/auth.service.js';
 import { validatePassword } from '../auth/common-passwords.js';
 import { AppConfig } from '../common/config.js';
 import { Database } from '../common/database.js';
@@ -147,7 +147,7 @@ export class TeamsService {
         teamName: actor.displayName,
         leaderName: actor.displayName,
         leaderIdNumber: '',
-        contactPhone: actor.phone,
+        contactPhone: actor.phone ?? '',
         province: vietnamProvinces[0],
         communes: [],
         memberCount: 1,
@@ -255,7 +255,7 @@ export class TeamsService {
               actor.id,
               actor.displayName || 'Đội cứu hộ',
               actor.displayName || 'Đội trưởng',
-              actor.phone,
+              actor.phone ?? '',
               vietnamProvinces[0],
               [],
               resources.memberCount,
@@ -538,15 +538,21 @@ export class TeamsService {
       this.db.pool.query(
         `SELECT COUNT(*)::int AS total
          FROM accounts
-         WHERE ($1::text IS NULL OR role=$1)
-           AND ($2::text IS NULL OR strpos(lower(display_name), lower($2)) > 0 OR strpos(phone, $2) > 0)`,
+         WHERE deleted_at IS NULL
+           AND ($1::text IS NULL OR role=$1)
+           AND ($2::text IS NULL OR strpos(lower(display_name), lower($2)) > 0
+                OR strpos(COALESCE(phone, ''), $2) > 0
+                OR strpos(lower(COALESCE(email, '')), lower($2)) > 0)`,
         [cleanRole, cleanSearch]
       ),
       this.db.pool.query(
-        `SELECT id, phone, display_name, role, permissions, phone_verified_at, locked_at, team_approved, created_at
+        `SELECT id, phone, email, display_name, role, permissions, phone_verified_at, locked_at, team_approved, created_at
          FROM accounts
-         WHERE ($1::text IS NULL OR role=$1)
-           AND ($2::text IS NULL OR strpos(lower(display_name), lower($2)) > 0 OR strpos(phone, $2) > 0)
+         WHERE deleted_at IS NULL
+           AND ($1::text IS NULL OR role=$1)
+           AND ($2::text IS NULL OR strpos(lower(display_name), lower($2)) > 0
+                OR strpos(COALESCE(phone, ''), $2) > 0
+                OR strpos(lower(COALESCE(email, '')), lower($2)) > 0)
            AND ($3::uuid IS NULL OR (created_at, id) < (SELECT created_at, id FROM accounts WHERE id=$3))
          ORDER BY created_at DESC, id DESC
          LIMIT $4`,
@@ -558,7 +564,8 @@ export class TeamsService {
     return {
       items: rows.map(r => ({
         id: r.id,
-        phone: r.phone,
+        phone: r.phone ?? null,
+        email: r.email ?? null,
         displayName: r.display_name,
         role: r.role,
         permissions: Array.isArray(r.permissions) ? r.permissions : [],
@@ -570,6 +577,158 @@ export class TeamsService {
       })),
       nextCursor: result.rows.length > pageSize ? String(rows.at(-1).id) : null,
       total: Number(countRes.rows[0]?.total ?? rows.length),
+    };
+  }
+
+  async provisionAccount(actor: Actor, input: unknown) {
+    requireAdmin(actor, 'requests:read');
+    requireAdmin(actor, 'accounts:manage');
+
+    const body = z.object({
+      role: z.enum(['admin', 'rescue', 'citizen']),
+      displayName: z.string().trim().min(2, 'Tên hiển thị cần ít nhất 2 ký tự.').max(80, 'Tên hiển thị tối đa 80 ký tự.'),
+      phone: z.string().trim().max(40).optional(),
+      email: z.string().trim().max(120).optional(),
+      password: z.string().min(1).max(1024),
+      permissions: z.array(z.enum(ADMIN_PERMISSIONS)).max(ADMIN_PERMISSIONS.length).optional(),
+      reason: z.string().trim().max(500).default(''),
+      team: z.object({
+        teamName: z.string().trim().min(2).max(120).optional(),
+        leaderName: z.string().trim().min(2).max(80).optional(),
+        leaderIdNumber: z.string().trim().max(20).refine(
+          v => v.length === 0 || /^\d{9}$|^\d{12}$/.test(v),
+          'Số CMND/CCCD nếu nhập phải gồm đúng 9 hoặc 12 chữ số.',
+        ).default(''),
+        contactPhone: z.string().trim().max(40).optional(),
+        province: z.enum(vietnamProvinces, { message: 'Tỉnh/Thành phố không thuộc danh mục 34 đơn vị hành chính hợp lệ.' }),
+        communes: z.array(z.string().trim().min(1).max(80)).min(1).max(50).optional(),
+        memberCount: z.coerce.number().int().min(1).max(500).default(1),
+        vehicles: z.string().trim().max(500).default(''),
+        supplies: z.string().trim().max(500).default(''),
+        capabilities: z.string().trim().max(500).default(''),
+        approved: z.boolean().default(true),
+      }).strict().optional(),
+    }).strict().parse(input);
+
+    const rawPhone = body.phone?.trim() || '';
+    const rawEmail = body.email?.trim() || '';
+    const phone = rawPhone ? normalizePhone(rawPhone) : null;
+    const email = rawEmail ? normalizeEmail(rawEmail) : null;
+
+    if (!phone && !email) {
+      throw new ApiError(422, 'IDENTIFIER_REQUIRED', 'Vui lòng nhập ít nhất số điện thoại hoặc email.');
+    }
+    if ((body.role === 'citizen' || body.role === 'rescue') && !phone) {
+      throw new ApiError(422, 'PHONE_REQUIRED', 'Tài khoản người dân và đội cứu hộ bắt buộc có số điện thoại.');
+    }
+    if (body.role !== 'admin' && body.permissions && body.permissions.length > 0) {
+      throw new ApiError(422, 'INVALID_PERMISSIONS', 'Chỉ tài khoản quản trị viên mới được gán quyền quản trị.');
+    }
+    const permissions = body.role === 'admin'
+      ? [...new Set(body.permissions ?? [])]
+      : [];
+    if (body.role === 'admin' && permissions.length === 0) {
+      throw new ApiError(422, 'PERMISSIONS_REQUIRED', 'Vui lòng chọn ít nhất một quyền cho tài khoản quản trị.');
+    }
+    if (body.role === 'rescue' && !body.team) {
+      throw new ApiError(422, 'TEAM_INFO_REQUIRED', 'Vui lòng chọn khu vực/tỉnh hoạt động cho tài khoản đội cứu hộ.');
+    }
+    if (body.role !== 'rescue' && body.team) {
+      throw new ApiError(422, 'INVALID_TEAM_INFO', 'Thông tin đội cứu hộ chỉ áp dụng cho vai trò đội cứu hộ.');
+    }
+
+    validatePassword(body.password, phone ?? undefined, rawPhone || undefined, email ?? undefined);
+    const passwordHash = await hash(body.password, passwordOptions);
+
+    const accountId = randomUUID();
+    const teamApproved = body.role === 'rescue' ? (body.team?.approved ?? true) : false;
+    const contactPhone = body.team?.contactPhone?.trim()
+      ? normalizePhone(body.team.contactPhone)
+      : phone;
+
+    const created = await this.db.transaction(async sql => {
+      if (phone) {
+        const dupPhone = await sql.query('SELECT id FROM accounts WHERE phone=$1 FOR UPDATE', [phone]);
+        if (dupPhone.rowCount) {
+          throw new ApiError(409, 'ACCOUNT_EXISTS', 'Số điện thoại này đã tồn tại trên hệ thống.');
+        }
+      }
+      if (email) {
+        const dupEmail = await sql.query(
+          'SELECT id FROM accounts WHERE LOWER(email)=$1 AND deleted_at IS NULL FOR UPDATE',
+          [email],
+        );
+        if (dupEmail.rowCount) {
+          throw new ApiError(409, 'EMAIL_EXISTS', 'Địa chỉ email này đã tồn tại trên hệ thống.');
+        }
+      }
+
+      const accRow = (
+        await sql.query(
+          `INSERT INTO accounts(id, phone, email, display_name, password_hash, role, permissions, phone_verified_at, team_approved, is_test_account)
+           VALUES($1, $2, $3, $4, $5, $6, $7, clock_timestamp(), $8, false)
+           RETURNING id, phone, email, display_name, role, permissions, phone_verified_at, locked_at, team_approved, created_at`,
+          [accountId, phone, email, body.displayName, passwordHash, body.role, permissions, teamApproved],
+        )
+      ).rows[0];
+
+      let teamStatus: string | null = null;
+      if (body.role === 'rescue' && body.team) {
+        teamStatus = teamApproved ? 'approved' : 'pending';
+        const teamName = body.team.teamName ?? body.displayName;
+        const leaderName = body.team.leaderName ?? body.displayName;
+        const communes = body.team.communes?.length
+          ? [...new Set(body.team.communes.map(v => v.trim()).filter(Boolean))]
+          : ['Toàn tỉnh'];
+        await sql.query(
+          `INSERT INTO rescue_teams(
+             account_id, team_name, leader_name, leader_id_number, contact_phone,
+             province, communes, member_count, vehicles, supplies, capabilities,
+             status, review_reason, reviewed_by, reviewed_at
+           )
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
+          [
+            accountId,
+            teamName,
+            leaderName,
+            body.team.leaderIdNumber,
+            contactPhone,
+            body.team.province,
+            communes,
+            body.team.memberCount,
+            body.team.vehicles,
+            body.team.supplies,
+            body.team.capabilities,
+            teamStatus,
+            teamApproved ? 'Được cấp sẵn bởi quản trị viên' : '',
+            teamApproved ? actor.id : null,
+            teamApproved ? new Date() : null,
+          ],
+        );
+      }
+
+      await sql.query(
+        `INSERT INTO admin_audit(actor_id, target_account_id, action, reason)
+         VALUES($1, $2, 'account.provisioned', $3)`,
+        [actor.id, accountId, body.reason || `Cấp tài khoản ${body.role}`],
+      );
+
+      return { accRow, teamStatus };
+    });
+
+    const r = created.accRow;
+    return {
+      id: r.id,
+      phone: r.phone ?? null,
+      email: r.email ?? null,
+      displayName: r.display_name,
+      role: r.role,
+      permissions: Array.isArray(r.permissions) ? r.permissions : [],
+      verified: !!r.phone_verified_at,
+      locked: !!r.locked_at,
+      teamApproved: !!r.team_approved,
+      teamStatus: created.teamStatus,
+      createdAt: new Date(r.created_at).toISOString(),
     };
   }
 

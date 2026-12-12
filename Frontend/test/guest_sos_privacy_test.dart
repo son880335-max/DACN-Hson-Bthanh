@@ -16,8 +16,6 @@ import 'package:flood_relief_app/core/data/vault_web.dart' show MemoryVault;
 import 'package:flood_relief_app/core/data/place_search.dart';
 import 'package:flood_relief_app/core/theme/app_theme.dart';
 import 'package:flood_relief_app/core/widgets/app_button.dart';
-import 'package:flood_relief_app/features/admin/screens/m02_admin_dashboard_screen.dart';
-import 'package:flood_relief_app/features/admin/screens/m19_admin_statistics_screen.dart';
 import 'package:flood_relief_app/features/citizen/screens/c02_emergency_sos_screen.dart';
 import 'package:flood_relief_app/features/citizen/screens/c06_request_wizard_step4_review_submit_screen.dart';
 import 'package:flood_relief_app/features/citizen/screens/c07_my_requests_screen.dart';
@@ -348,11 +346,10 @@ void main() {
     expect(find.text('Lỗi máy chủ đồng ý dữ liệu.'), findsOneWidget);
   });
 
-  testWidgets('DispatchScreen, M02AdminDashboardScreen show SOS KHẨN CẤP badge and M19 exports emergencyOnly=1', (tester) async {
+  testWidgets('DispatchScreen shows SOS KHẨN CẤP badge on emergency dispatch task', (tester) async {
     await tester.binding.setSurfaceSize(const Size(420, 960));
     addTearDown(() => tester.binding.setSurfaceSize(null));
 
-    final exportQueries = <Map<String, String>>[];
     final original = reliefRepository;
     reliefRepository = ReliefRepository(
       api: ApiClient(
@@ -360,9 +357,9 @@ void main() {
           if (req.url.path.endsWith('/auth/login')) {
             return http.Response(
               jsonEncode({
-                'token': 'adm-tok',
+                'token': 'res-tok',
                 'expiresAt': '2099-01-01T00:00:00Z',
-                'account': {'id': 'adm-1', 'role': 'admin', 'phone': '+84912000222', 'displayName': 'Admin'},
+                'account': {'id': 'res-1', 'role': 'rescue', 'phone': '+84912000222', 'displayName': 'Đội SOS', 'teamApproved': true},
               }),
               201,
               headers: jsonHeaders,
@@ -375,7 +372,7 @@ void main() {
                   {
                     'id': 'req-sos-disp',
                     'revision': 1,
-                    'status': 'waiting',
+                    'status': 'accepted',
                     'verification': 'valid',
                     'urgency': 'Khẩn cấp',
                     'isEmergency': true,
@@ -390,97 +387,20 @@ void main() {
               headers: jsonHeaders,
             );
           }
-          if (req.url.path.endsWith('/admin/dashboard')) {
-            return http.Response(
-              jsonEncode({
-                'totals': {
-                  'totalRequests': 1,
-                  'waiting': 1,
-                  'pendingVerification': 0,
-                  'needsInfo': 0,
-                  'active': 0,
-                  'travelling': 0,
-                  'arrived': 0,
-                  'completed': 0,
-                  'approvedTeams': 1,
-                  'pendingTeams': 0,
-                },
-                'byUrgency': [],
-                'byArea': [],
-                'priorityQueue': [
-                  {
-                    'id': 'req-sos-dash',
-                    'status': 'waiting',
-                    'urgency': 'Khẩn cấp',
-                    'isEmergency': true,
-                    'legalBasis': 'vital_interest',
-                    'people': 4,
-                    'types': ['Cứu hộ'],
-                    'region': 'Chương Mỹ, Hà Nội',
-                  },
-                ],
-              }),
-              200,
-              headers: jsonHeaders,
-            );
-          }
-          if (req.url.path.endsWith('/admin/statistics')) {
-            return http.Response(
-              jsonEncode({
-                'totals': {
-                  'totalRequests': 1,
-                  'completed': 0,
-                  'incomplete': 1,
-                  'cancelled': 0,
-                  'invalid': 0,
-                  'requestedPeople': 4,
-                  'recordedPeopleReached': 0,
-                  'recordedPeopleCases': 0,
-                  'citizenConfirmedCount': 0,
-                },
-                'timings': {'avgAcceptMinutes': null, 'avgCompletionMinutes': null},
-                'byType': [],
-                'byArea': [],
-              }),
-              200,
-              headers: jsonHeaders,
-            );
-          }
-          if (req.url.path.endsWith('/admin/reports/export')) {
-            exportQueries.add(Map<String, String>.from(req.url.queryParameters));
-            return http.Response('"Mã yêu cầu"\r\n"req-sos-dash"', 200, headers: {'content-type': 'text/csv; charset=utf-8'});
-          }
           return http.Response(jsonEncode({'items': <Json>[]}), 200, headers: jsonHeaders);
         }),
       ),
       openStore: (_) async => MemoryVault(),
     );
-    await reliefRepository.login('+84912000222', 'pass', 'admin');
+    await reliefRepository.login('+84912000222', 'pass', 'rescue');
     addTearDown(() {
       reliefRepository.dispose();
       reliefRepository = original;
     });
 
-    await tester.pumpWidget(MaterialApp(theme: AppTheme.lightTheme, home: const DispatchScreen('admin')));
+    await tester.pumpWidget(MaterialApp(theme: AppTheme.lightTheme, home: const DispatchScreen('assigned')));
     await tester.pumpAndSettle();
     expect(find.text('SOS KHẨN CẤP'), findsOneWidget);
-
-    await tester.pumpWidget(MaterialApp(theme: AppTheme.lightTheme, home: const M02AdminDashboardScreen()));
-    await tester.pumpAndSettle();
-    expect(find.text('SOS KHẨN CẤP'), findsOneWidget);
-
-    await tester.pumpWidget(MaterialApp(theme: AppTheme.lightTheme, home: const M19AdminStatisticsScreen()));
-    await tester.pumpAndSettle();
-    final sosExportBtn = find.text('Xuất riêng báo cáo Khẩn cấp (SOS)');
-    await tester.ensureVisible(sosExportBtn);
-    await tester.tap(sosExportBtn);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('CSV (Mở bằng Excel, chuẩn UTF-8)'));
-    await tester.pumpAndSettle();
-
-    expect(exportQueries.length, 1);
-    expect(exportQueries.single['emergencyOnly'], '1');
-    expect(find.text('Báo cáo SOS Khẩn cấp (CSV)'), findsOneWidget);
   });
 
   test('Offline rescue filters completed/cancelled and wipes PII on complete in encrypted SQLite vault', () async {

@@ -1,0 +1,142 @@
+{
+  "type": "FeatureCollection",
+  "name": "vietnam_sovereignty",
+  "features": [
+    {
+      "type": "Feature",
+      "properties": {
+        "name": "Quần đảo Hoàng Sa\n(Việt Nam)",
+        "kind": "archipelago_label",
+        "sovereignty": "VN"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [112.0, 16.55]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "name": "Quần đảo Trường Sa\n(Việt Nam)",
+        "kind": "archipelago_label",
+        "sovereignty": "VN"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [114.2, 10.15]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "name": "Biển Đông",
+        "kind": "sea_label",
+        "sovereignty": "VN"
+      },
+      "geometry": {
+        "type": "Point",
+        "coordinates": [112.8, 13.5]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": { "name": "Đảo Hoàng Sa", "kind": "island", "sovereignty": "VN" },
+      "geometry": { "type": "Point", "coordinates": [111.610, 16.535] }
+    },
+    {
+      "type": "Feature",
+      "properties": { "name": "Đảo Phú Lâm", "kind": "island", "sovereignty": "VN" },
+      "geometry": { "type": "Point", "coordinates": [112.339, 16.835] }
+    },
+    {
+      "type": "Feature",
+      "properties": { "name": "Đảo Tri Tôn", "kind": "island", "sovereignty": "VN" },
+      "geometry": { "type": "Point", "coordinates": [111.204, 15.785] }
+    },
+    {
+      "type": "Feature",
+      "properties": { "name": "Đảo Quang Hòa", "kind": "island", "sovereignty": "VN" },
+      "geometry": { "type": "Point", "coordinates": [111.711, 16.453] }
+    },
+    {
+      "type": "Feature",
+      "properties": { "name": "Đảo Linh Côn", "kind": "island", "sovereignty": "VN" },
+      "geometry": { "type": "Point", "coordinates": [112.737, 16.662] }
+    },
+    {
+      "type": "Feature",
+      "properties": { "name": "Đảo Hữu Nhật", "kind": "island", "sovereignty": "VN" },
+      "geometry": { "type": "Point", "coordinates": [111.584, 16.509] }
+    },
+    {
+      "type": "Feature",
+      "properties": { "name": "Đảo Duy Mộng", "kind": "island", "sovereignty": "VN" },
+      "geometry": { "type": "Point", "coordinates": [111.744, 16.462] }
+    },
+    {
+      "type": "Feature",
+      "properties": { "name": "Đảo Bạch Quy", "kind": "island", "sovereignty": "VN" },
+      "geometry": { "type": "Point", "coordinates": [112.441, 16.057] }
+    },
+    {
+      "type": "Feature",
+      "properties": { "name": "Đảo Trường Sa", "kind": "island", "sovereignty": "VN" },
+      "geometry": { "type": "Point", "coordinates": [111.919, 8.645] }
+    },
+    {
+      "type": "Feature",
+      "properties": { "name": "Đảo Song Tử Tây", "kind": "island", "sovereignty": "VN" },
+      "geometry": { "type": "Point", "coordinates": [114.331, 11.431] }
+    },
+    {
+      "type": "Feature",
+      "properties": { "name": "Đảo Sinh Tồn", "kind": "island", "sovereignty": "VN" },
+      "geometry": { "type": "Point", "coordinates": [114.326, 9.885] }
+    },
+    {
+      "type": "Feature",
+      "properties": { "name": "Đảo Nam Yết", "kind": "island", "sovereignty": "VN" },
+      "geometry": { "type": "Point", "coordinates": [114.366, 10.180] }
+    },
+    {
+      "type": "Feature",
+      "properties": { "name": "Đảo Sơn Ca", "kind": "island", "sovereignty": "VN" },
+      "geometry": { "type": "Point", "coordinates": [114.477, 10.376] }
+    },
+    {
+      "type": "Feature",
+      "properties": { "name": "Đảo Phan Vinh", "kind": "island", "sovereignty": "VN" },
+      "geometry": { "type": "Point", "coordinates": [113.686, 8.972] }
+    },
+    {
+      "type": "Feature",
+      "properties": { "name": "Đảo An Bang", "kind": "island", "sovereignty": "VN" },
+      "geometry": { "type": "Point", "coordinates": [112.905, 7.890] }
+    },
+    {
+      "type": "Feature",
+      "properties": { "name": "Đảo Ba Bình", "kind": "island", "sovereignty": "VN" },
+      "geometry": { "type": "Point", "coordinates": [114.365, 10.377] }
+    },
+    {
+      "type": "Feature",
+      "properties": { "name": "Đảo Thị Tứ", "kind": "island", "sovereignty": "VN" },
+      "geometry": { "type": "Point", "coordinates": [114.285, 11.053] }
+    },
+    {
+      "type": "Feature",
+      "properties": { "name": "Đảo Loại Ta", "kind": "island", "sovereignty": "VN" },
+      "geometry": { "type": "Point", "coordinates": [114.421, 10.671] }
+    },
+    {
+      "type": "Feature",
+      "properties": { "name": "Đảo Trường Sa Đông", "kind": "island", "sovereignty": "VN" },
+      "geometry": { "type": "Point", "coordinates": [112.345, 8.936] }
+    },
+    {
+      "type": "Feature",
+      "properties": { "name": "Đảo Đá Tây", "kind": "island", "sovereignty": "VN" },
+      "geometry": { "type": "Point", "coordinates": [112.253, 8.854] }
+    }
+  ]
+}

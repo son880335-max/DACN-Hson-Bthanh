@@ -12,7 +12,6 @@ import 'package:flood_relief_app/core/data/offline_pack_store.dart';
 import 'package:flood_relief_app/core/data/relief_repository.dart';
 import 'package:flood_relief_app/core/data/vietnam_regions.dart';
 import 'package:flood_relief_app/core/data/vault.dart';
-import 'package:flood_relief_app/features/admin/screens/m20_admin_settings_screen.dart';
 import 'package:flood_relief_app/features/rescue/screens/r17_offline_download_screen.dart';
 
 void main() {
@@ -198,7 +197,7 @@ void main() {
     await vault.close();
   });
 
-  testWidgets('R17OfflineDownloadScreen downloads bundle and .pmtiles pack, and M20 resolves conflicts', (tester) async {
+  testWidgets('R17OfflineDownloadScreen downloads bundle and .pmtiles pack', (tester) async {
     tester.view.physicalSize = const Size(800, 1600);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -210,7 +209,6 @@ void main() {
       }),
     );
 
-    var conflictResolved = false;
     final mockApi = ApiClient(
       client: MockClient((req) async {
         if (req.method == 'GET' && req.url.path.endsWith('/map/packs')) {
@@ -278,32 +276,6 @@ void main() {
             headers: jsonHeaders,
           );
         }
-        if (req.method == 'GET' && req.url.path.endsWith('/admin/settings/otp-limits')) {
-          return http.Response(jsonEncode({'maxSendsPerHour': 5, 'maxSendsPerDay': 15, 'resendCooldownSeconds': 60, 'ttlMinutes': 5, 'maxVerifyAttempts': 5}), 200, headers: jsonHeaders);
-        }
-        if (req.method == 'GET' && req.url.path.endsWith('/admin/offline-conflicts')) {
-          return http.Response(
-            jsonEncode({
-              'items': conflictResolved
-                  ? []
-                  : [
-                      {
-                        'id': 'conf-99',
-                        'taskId': 't-off-1',
-                        'rescuerName': 'Đội Xuồng 01',
-                        'action': 'progress:travelling',
-                        'conflictReason': 'STALE_TASK: Nhiệm vụ đã đổi đội',
-                      },
-                    ],
-            }),
-            200,
-            headers: jsonHeaders,
-          );
-        }
-        if (req.method == 'POST' && req.url.path.endsWith('/admin/offline-conflicts/conf-99/resolve')) {
-          conflictResolved = true;
-          return http.Response(jsonEncode({'id': 'conf-99', 'resolutionStatus': 'resolved'}), 201, headers: jsonHeaders);
-        }
         return http.Response('{"items":[]}', 200, headers: jsonHeaders);
       }),
     );
@@ -322,14 +294,6 @@ void main() {
     await tester.tap(find.text('Tải khu vực'));
     await tester.pumpAndSettle();
     expect(find.byTooltip('Xem bản đồ đã tải'), findsOneWidget);
-
-    await tester.pumpWidget(const MaterialApp(home: M20AdminSettingsScreen()));
-    await tester.pumpAndSettle();
-    final resolveConflictBtn = find.text('Đánh dấu đã đối soát');
-    await tester.ensureVisible(resolveConflictBtn);
-    await tester.tap(resolveConflictBtn);
-    await tester.pumpAndSettle();
-    expect(conflictResolved, isTrue);
   });
 }
 

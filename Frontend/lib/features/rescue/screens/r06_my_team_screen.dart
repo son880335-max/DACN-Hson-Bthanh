@@ -421,8 +421,9 @@ class _R06MyTeamScreenState extends State<R06MyTeamScreen> {
                       const SizedBox(height: 10),
                       Row(
                         children: [
-                          Text('Số thành viên: $_memberCount', style: AppTypography.bodyMedium),
-                          const Spacer(),
+                          Expanded(
+                            child: Text('Số thành viên: $_memberCount', style: AppTypography.bodyMedium),
+                          ),
                           IconButton(
                             onPressed: canEditOperations && _memberCount > 1
                                 ? () => setState(() => _memberCount--)
@@ -494,8 +495,9 @@ class _R06MyTeamScreenState extends State<R06MyTeamScreen> {
                       const SizedBox(height: 10),
                       Row(
                         children: [
-                          Text('Số thành viên: $_memberCount', style: AppTypography.bodyMedium),
-                          const Spacer(),
+                          Expanded(
+                            child: Text('Số thành viên: $_memberCount', style: AppTypography.bodyMedium),
+                          ),
                           IconButton(
                             onPressed: canEditPending && _memberCount > 1
                                 ? () => setState(() => _memberCount--)
@@ -568,10 +570,21 @@ class _R06MyTeamScreenState extends State<R06MyTeamScreen> {
                                   ),
                           ),
                         const SizedBox(height: 8),
-                        OutlinedButton.icon(
+                        OutlinedButton(
                           onPressed: suspended || _uploadingDoc ? null : _pickAndUploadDocument,
-                          icon: const Icon(Icons.upload_file),
-                          label: Text(_uploadingDoc ? 'Đang tải...' : 'Tải ảnh/giấy tờ xác minh'),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.upload_file),
+                              const SizedBox(width: 8),
+                              Flexible(
+                                child: Text(
+                                  _uploadingDoc ? 'Đang tải...' : 'Tải ảnh/giấy tờ xác minh',
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ],
                     ),

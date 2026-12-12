@@ -11,7 +11,6 @@ import 'package:flood_relief_app/features/auth/screens/a03_citizen_register_scre
 import 'package:flood_relief_app/features/auth/screens/a04_otp_verification_screen.dart';
 import 'package:flood_relief_app/features/auth/screens/a05_forgot_password_screen.dart';
 import 'package:flood_relief_app/features/auth/screens/a06_change_password_screen.dart';
-import 'package:flood_relief_app/features/admin/screens/m20_admin_settings_screen.dart';
 import 'package:flood_relief_app/features/citizen/screens/c20_profile_screen.dart';
 
 void main() {
@@ -348,45 +347,5 @@ void main() {
 
     expect(confirmedBody, contains('RecoveredPass123!'));
     expect(confirmedBody, contains('123456'));
-  });
-
-  testWidgets('M20AdminSettingsScreen loads and saves OTP limits', (tester) async {
-    tester.view.physicalSize = const Size(800, 1400);
-    tester.view.devicePixelRatio = 1.0;
-    addTearDown(tester.view.reset);
-
-    String? savedBody;
-    final mockApi = ApiClient(
-      client: MockClient((request) async {
-        if (request.method == 'GET' && request.url.path.endsWith('/admin/settings/otp-limits')) {
-          return http.Response(
-            jsonEncode({
-              'maxSendsPerHour': 5,
-              'maxSendsPerDay': 15,
-              'resendCooldownSeconds': 60,
-              'ttlMinutes': 5,
-              'maxVerifyAttempts': 5,
-            }),
-            200,
-            headers: {'content-type': 'application/json; charset=utf-8'},
-          );
-        }
-        if (request.method == 'PUT' && request.url.path.endsWith('/admin/settings/otp-limits')) {
-          savedBody = request.body;
-          return http.Response(request.body, 200, headers: {'content-type': 'application/json; charset=utf-8'});
-        }
-        return http.Response('{}', 200, headers: {'content-type': 'application/json'});
-      }),
-    );
-
-    reliefRepository = ReliefRepository(api: mockApi);
-    await tester.pumpWidget(const MaterialApp(home: M20AdminSettingsScreen()));
-    await tester.pumpAndSettle();
-
-    await tester.enterText(find.byType(TextField).at(0), '4');
-    await tester.tap(find.text('Lưu cấu hình OTP'));
-    await tester.pumpAndSettle();
-
-    expect(savedBody, contains('"maxSendsPerHour":4'));
   });
 }

@@ -288,6 +288,10 @@ class ApiController {
     const actor = await this.service.auth.authenticate(token);
     return this.service.teams.listAccounts(actor, search, role, before, limit);
   }
+  @Post('admin/accounts') async adminProvisionAccount(@Headers('authorization') token: string, @Body() body: unknown) {
+    const actor = await this.service.auth.authenticate(token);
+    return this.service.teams.provisionAccount(actor, body);
+  }
   @Post('admin/accounts/:id/lock') async adminLockAccount(@Headers('authorization') token: string, @Param('id') id: string, @Body() body: unknown) {
     const actor = await this.service.auth.authenticate(token);
     return this.service.teams.setAccountLock(actor, id, true, body);

@@ -35,7 +35,7 @@ export const notificationPreferencesSchema = z.object({
 
 export type Role = 'citizen' | 'rescue' | 'admin';
 export interface Actor {
-  id: string; phone: string; displayName: string; role: Role; permissions: string[];
+  id: string; phone: string | null; email: string | null; displayName: string; role: Role; permissions: string[];
   verified: boolean; teamApproved: boolean; testAccount: boolean;
 }
 
@@ -45,6 +45,9 @@ export function normalizePhone(value: string) {
   const phone = parsePhoneNumberFromString(value.trim(), 'VN');
   if (!phone?.isValid()) throw new ApiError(422, 'INVALID_PHONE', 'Số điện thoại chưa hợp lệ.');
   return phone.number;
+}
+export function normalizeEmail(value: string) {
+  return z.string().trim().toLowerCase().email('Địa chỉ email chưa hợp lệ.').max(120).parse(value);
 }
 
 export class AuthService {
@@ -57,15 +60,26 @@ export class AuthService {
     private readonly verifier: PhoneVerifier = new NotConfiguredPhoneVerifier()
   ) {}
   private actor(row: any): Actor {
-    return { id: row.id, phone: row.phone, displayName: row.display_name, role: row.role,
+    return { id: row.id, phone: row.phone ?? null, email: row.email ?? null, displayName: row.display_name, role: row.role,
       permissions: row.permissions, verified: !!row.phone_verified_at,
       teamApproved: row.team_approved, testAccount: row.is_test_account };
   }
   async login(input: unknown, ip = '127.0.0.1') {
-    const data = z.object({ phone: z.string().min(1).max(40), password: z.string().min(1).max(1024) }).strict().parse(input);
-    const phone = normalizePhone(data.phone);
+    const data = z.object({
+      identifier: z.string().trim().min(1).max(120).optional(),
+      phone: z.string().trim().min(1).max(120).optional(),
+      email: z.string().trim().min(1).max(120).optional(),
+      password: z.string().min(1).max(1024),
+    }).strict().refine(
+      v => Boolean(v.identifier || v.phone || v.email),
+      { message: 'Vui lòng nhập email hoặc số điện thoại.' },
+    ).parse(input);
+    const rawId = (data.identifier ?? data.email ?? data.phone ?? '').trim();
+    const isEmailLogin = Boolean(data.email) || rawId.includes('@');
+    const accountKey = isEmailLogin ? normalizeEmail(rawId) : normalizePhone(rawId);
+    const rateSubject = isEmailLogin ? `email:${accountKey}` : accountKey;
     const clientIp = ip || '127.0.0.1';
-    const pairKey = `${phone}:${clientIp}`;
+    const pairKey = `${rateSubject}:${clientIp}`;
     const now = Date.now();
 
     this.pairFailures.prune(now);
@@ -79,7 +93,7 @@ export class AuthService {
       });
     }
 
-    const phoneEntry = this.phoneFailures.get(phone);
+    const phoneEntry = this.phoneFailures.get(rateSubject);
     if (phoneEntry && phoneEntry.count >= 20 && phoneEntry.resetAt > now) {
       const retryAfter = Math.max(1, Math.ceil((phoneEntry.resetAt - now) / 1000));
       throw new ApiError(429, 'RATE_LIMITED', 'Có quá nhiều lần thử đăng nhập không thành công. Hãy thử lại sau.', {
@@ -87,7 +101,12 @@ export class AuthService {
       });
     }
 
-    const result = await this.db.pool.query('SELECT * FROM accounts WHERE phone=$1', [phone]);
+    const result = await this.db.pool.query(
+      isEmailLogin
+        ? 'SELECT * FROM accounts WHERE LOWER(email)=$1 AND deleted_at IS NULL'
+        : 'SELECT * FROM accounts WHERE phone=$1 AND deleted_at IS NULL',
+      [accountKey]
+    );
     const row = result.rows[0];
     const valid = await verify(row?.password_hash ?? await this.dummyHash, data.password).catch(() => false);
     if (!row || !valid || row.locked_at || row.deleted_at || (this.config.NODE_ENV === 'production' && row.is_test_account)) {
@@ -95,15 +114,25 @@ export class AuthService {
       pairEntry.count++;
       this.pairFailures.set(pairKey, pairEntry, now);
 
-      const pEntry = this.phoneFailures.get(phone) ?? { count: 0, resetAt: now + 15 * 60_000 };
+      const pEntry = this.phoneFailures.get(rateSubject) ?? { count: 0, resetAt: now + 15 * 60_000 };
       pEntry.count++;
-      this.phoneFailures.set(phone, pEntry, now);
+      this.phoneFailures.set(rateSubject, pEntry, now);
 
-      throw new ApiError(401, 'INVALID_CREDENTIALS', 'Số điện thoại hoặc mật khẩu không đúng.');
+      throw new ApiError(
+        401,
+        'INVALID_CREDENTIALS',
+        isEmailLogin ? 'Email hoặc mật khẩu không đúng.' : 'Số điện thoại hoặc mật khẩu không đúng.',
+      );
     }
 
     this.pairFailures.delete(pairKey);
-    if (!row.phone_verified_at) throw new ApiError(403, 'PHONE_NOT_VERIFIED', 'Tài khoản chưa được xác minh số điện thoại.');
+    if (!row.phone_verified_at) {
+      throw new ApiError(
+        403,
+        'PHONE_NOT_VERIFIED',
+        isEmailLogin ? 'Tài khoản chưa được kích hoạt.' : 'Tài khoản chưa được xác minh số điện thoại.',
+      );
+    }
     const token = randomBytes(32).toString('base64url');
     const expiresAt = new Date(Date.now() + this.config.SESSION_HOURS * 3600_000);
     await this.db.pool.query('INSERT INTO sessions(token_hash,account_id,expires_at) VALUES($1,$2,$3)', [tokenHash(token), row.id, expiresAt]);
@@ -395,9 +424,9 @@ export class AuthService {
       newPassword: z.string().min(1).max(1024),
     }).strict().parse(input);
 
-    const phone = actor.phone;
+    const rateSubject = actor.phone ?? actor.email ?? actor.id;
     const clientIp = ip || '127.0.0.1';
-    const pairKey = `${phone}:${clientIp}`;
+    const pairKey = `${rateSubject}:${clientIp}`;
     const now = Date.now();
 
     this.pairFailures.prune(now);
@@ -411,7 +440,7 @@ export class AuthService {
       });
     }
 
-    const phoneEntry = this.phoneFailures.get(phone);
+    const phoneEntry = this.phoneFailures.get(rateSubject);
     if (phoneEntry && phoneEntry.count >= 20 && phoneEntry.resetAt > now) {
       const retryAfter = Math.max(1, Math.ceil((phoneEntry.resetAt - now) / 1000));
       throw new ApiError(429, 'RATE_LIMITED', 'Có quá nhiều lần thử. Hãy thử lại sau.', {
@@ -427,15 +456,15 @@ export class AuthService {
       pairEntry.count++;
       this.pairFailures.set(pairKey, pairEntry, now);
 
-      const pEntry = this.phoneFailures.get(phone) ?? { count: 0, resetAt: now + 15 * 60_000 };
+      const pEntry = this.phoneFailures.get(rateSubject) ?? { count: 0, resetAt: now + 15 * 60_000 };
       pEntry.count++;
-      this.phoneFailures.set(phone, pEntry, now);
+      this.phoneFailures.set(rateSubject, pEntry, now);
 
       throw new ApiError(401, 'INVALID_CREDENTIALS', 'Mật khẩu hiện tại không đúng.');
     }
 
     this.pairFailures.delete(pairKey);
-    validatePassword(data.newPassword, phone);
+    validatePassword(data.newPassword, actor.phone ?? undefined, undefined, actor.email ?? undefined);
 
     const newHash = await hash(data.newPassword, passwordOptions);
     await this.db.pool.query('UPDATE accounts SET password_hash=$1 WHERE id=$2', [newHash, actor.id]);
@@ -518,7 +547,7 @@ export class AuthService {
   async exportMyData(actor: Actor) {
     const [accRes, reqRes, teamRes, docsRes, auditRes] = await Promise.all([
       this.db.pool.query(
-        `SELECT id, phone, display_name, role, permissions, phone_verified_at, team_approved,
+        `SELECT id, phone, email, display_name, role, permissions, phone_verified_at, team_approved,
                 consent_version, consented_at, consent_withdrawn_at, notification_preferences, created_at
          FROM accounts WHERE id = $1`,
         [actor.id],
@@ -550,7 +579,8 @@ export class AuthService {
       exportedAt: new Date().toISOString(),
       account: acc ? {
         id: acc.id,
-        phone: acc.phone,
+        phone: acc.phone ?? null,
+        email: acc.email ?? null,
         displayName: acc.display_name,
         role: acc.role,
         permissions: acc.permissions ?? [],
@@ -686,6 +716,7 @@ export class AuthService {
         `UPDATE accounts
          SET display_name = 'Tài khoản đã xóa',
              phone = 'deleted:' || id::text,
+             email = NULL,
              password_hash = '!deleted',
              locked_at = clock_timestamp(),
              deleted_at = clock_timestamp(),

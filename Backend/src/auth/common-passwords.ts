@@ -56,7 +56,7 @@ export const commonPasswords = new Set([
   'root1234',
 ]);
 
-export function validatePassword(password: string, phone?: string, rawPhone?: string) {
+export function validatePassword(password: string, phone?: string, rawPhone?: string, email?: string) {
   if (password.length < 8) {
     throw new ApiError(422, 'WEAK_PASSWORD', 'Mật khẩu phải có ít nhất 8 ký tự.');
   }
@@ -70,6 +70,14 @@ export function validatePassword(password: string, phone?: string, rawPhone?: st
       (cleanRaw && cleanRaw.length >= 8 && (password === cleanRaw || cleanPass === cleanRaw))
     ) {
       throw new ApiError(422, 'WEAK_PASSWORD', 'Mật khẩu không được trùng với số điện thoại.');
+    }
+  }
+  if (email) {
+    const lowerEmail = email.trim().toLowerCase();
+    const localPart = lowerEmail.split('@')[0] ?? '';
+    const lowerPass = password.trim().toLowerCase();
+    if (lowerPass === lowerEmail || (localPart.length >= 6 && lowerPass === localPart)) {
+      throw new ApiError(422, 'WEAK_PASSWORD', 'Mật khẩu không được trùng với địa chỉ email.');
     }
   }
   if (commonPasswords.has(password.toLowerCase())) {

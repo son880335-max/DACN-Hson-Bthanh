@@ -348,22 +348,6 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
     );
   }
 
-  Future<Map<String, dynamic>> getOtpLimits() async {
-    final result = await api.json('GET', '/admin/settings/otp-limits');
-    return Map<String, dynamic>.from(result);
-  }
-
-  Future<Map<String, dynamic>> updateOtpLimits(
-    Map<String, int> limits,
-  ) async {
-    final result = await api.json(
-      'PUT',
-      '/admin/settings/otp-limits',
-      body: limits,
-    );
-    return Map<String, dynamic>.from(result);
-  }
-
   Future<Map<String, dynamic>> registerTeam(Map<String, dynamic> payload) async {
     final result = await api.json('POST', '/teams/register', body: payload);
     return Map<String, dynamic>.from(result);
@@ -432,153 +416,6 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
       'nextCursor': result['nextCursor']?.toString(),
       'total': (result['total'] as num?)?.toInt(),
     };
-  }
-
-  Future<Map<String, dynamic>> adminListTeamsPage({
-    String? status,
-    String? province,
-    String? search,
-    String? before,
-  }) =>
-      _pagedGet(
-        '/admin/teams',
-        query: {
-          'status': status,
-          'province': province,
-          'search': search,
-          'before': before,
-        },
-      );
-
-  Future<List<Map<String, dynamic>>> adminListTeams({String? status}) async {
-    final page = await adminListTeamsPage(status: status);
-    return List<Map<String, dynamic>>.from(page['items'] as List);
-  }
-
-  Future<Map<String, dynamic>> adminGetTeam(String teamId) async {
-    final result = await api.json('GET', '/admin/teams/$teamId');
-    return Map<String, dynamic>.from(result);
-  }
-
-  Future<Map<String, dynamic>> adminReviewTeam(
-    String teamId,
-    String decision,
-    String reason,
-  ) async {
-    final result = await api.json(
-      'POST',
-      '/admin/teams/$teamId/review',
-      body: {'decision': decision, 'reason': reason.trim()},
-    );
-    return Map<String, dynamic>.from(result);
-  }
-
-  Future<Map<String, dynamic>> adminListAccountsPage({
-    String? search,
-    String? role,
-    String? before,
-  }) =>
-      _pagedGet(
-        '/admin/accounts',
-        query: {'search': search, 'role': role, 'before': before},
-      );
-
-  Future<List<Map<String, dynamic>>> adminListAccounts({
-    String? search,
-    String? role,
-  }) async {
-    final page = await adminListAccountsPage(search: search, role: role);
-    return List<Map<String, dynamic>>.from(page['items'] as List);
-  }
-
-  Future<void> adminLockAccount(String id, String reason) async {
-    await api.json(
-      'POST',
-      '/admin/accounts/$id/lock',
-      body: {'reason': reason.trim()},
-    );
-  }
-
-  Future<void> adminUnlockAccount(String id) async {
-    await api.json('POST', '/admin/accounts/$id/unlock', body: {});
-  }
-
-  Future<Map<String, dynamic>> adminListAuditPage({
-    String? action,
-    int limit = 50,
-    String? before,
-  }) =>
-      _pagedGet(
-        '/admin/audit',
-        query: {
-          'limit': '$limit',
-          'action': action,
-          'before': before,
-        },
-      );
-
-  Future<List<Map<String, dynamic>>> adminListAudit({
-    String? action,
-    int limit = 50,
-  }) async {
-    final page = await adminListAuditPage(action: action, limit: limit);
-    return List<Map<String, dynamic>>.from(page['items'] as List);
-  }
-
-  Future<void> adminUpdatePermissions(
-    String accountId,
-    List<String> permissions, {
-    String reason = '',
-  }) async {
-    await api.json(
-      'PUT',
-      '/admin/accounts/$accountId/permissions',
-      body: {'permissions': permissions, 'reason': reason.trim()},
-    );
-  }
-
-  Future<Map<String, dynamic>> getAdminDashboard() async {
-    final result = await api.json('GET', '/admin/dashboard');
-    return Map<String, dynamic>.from(result);
-  }
-
-  Future<Map<String, dynamic>> getAdminStatistics({int? days}) async {
-    final query = days == null ? '' : '?days=$days';
-    final result = await api.json('GET', '/admin/statistics$query');
-    return Map<String, dynamic>.from(result);
-  }
-
-  Future<String> exportAdminReport({
-    required String format,
-    int? days,
-    bool emergencyOnly = false,
-    String? urgency,
-  }) async {
-    final params = <String>['format=${Uri.encodeQueryComponent(format)}'];
-    if (days != null) params.add('days=$days');
-    if (emergencyOnly) params.add('emergencyOnly=1');
-    if (urgency != null && urgency.trim().isNotEmpty) {
-      params.add('urgency=${Uri.encodeQueryComponent(urgency.trim())}');
-    }
-    return api.rawText('GET', '/admin/reports/export?${params.join('&')}');
-  }
-
-  Future<Map<String, dynamic>> adminUpdateCatalogs({
-    required List<String> reliefTypes,
-    required List<String> urgencyLevels,
-  }) async {
-    final result = await api.json(
-      'PUT',
-      '/admin/catalogs',
-      body: {'reliefTypes': reliefTypes, 'urgencyLevels': urgencyLevels},
-    );
-    _applyCatalogs(result);
-    await _write('catalogs', {
-      'reliefTypes': this.reliefTypes,
-      'urgencyLevels': this.urgencyLevels,
-    });
-    notifyListeners();
-    return Map<String, dynamic>.from(result);
   }
 
   Future<Map<String, dynamic>> getNotificationPreferences() async {
@@ -805,50 +642,6 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> setSmsPin(String pin) async {
     await api.json('PUT', '/auth/sms-pin', body: {'pin': pin.trim()});
-  }
-
-  Future<Map<String, dynamic>> adminGetSmsSettings() async {
-    final result = await api.json('GET', '/admin/sms/settings');
-    return Map<String, dynamic>.from(result);
-  }
-
-  Future<Map<String, dynamic>> adminUpdateSmsSettings(
-    Map<String, dynamic> settings,
-  ) async {
-    final result = await api.json(
-      'PUT',
-      '/admin/sms/settings',
-      body: settings,
-    );
-    return Map<String, dynamic>.from(result);
-  }
-
-  Future<Map<String, dynamic>> adminListSmsQueuePage({
-    String status = 'pending_review',
-    String? before,
-  }) =>
-      _pagedGet(
-        '/admin/sms/queue',
-        query: {'status': status, 'before': before},
-      );
-
-  Future<List<Map<String, dynamic>>> adminListSmsQueue({
-    String status = 'pending_review',
-  }) async {
-    final page = await adminListSmsQueuePage(status: status);
-    return List<Map<String, dynamic>>.from(page['items'] as List);
-  }
-
-  Future<Map<String, dynamic>> adminResolveSmsQueue(
-    String id,
-    Map<String, dynamic> body,
-  ) async {
-    final result = await api.json(
-      'POST',
-      '/admin/sms/queue/$id/resolve',
-      body: body,
-    );
-    return Map<String, dynamic>.from(result);
   }
 
   bool _isOpenRescueTask(Json t) {
@@ -1503,34 +1296,6 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
     }
     await _loadRescueOfflineState();
     notifyListeners();
-  }
-
-  Future<Map<String, dynamic>> adminListOfflineConflictsPage({
-    String status = 'pending',
-    String? before,
-  }) =>
-      _pagedGet(
-        '/admin/offline-conflicts',
-        query: {'status': status, 'before': before},
-      );
-
-  Future<List<Map<String, dynamic>>> adminListOfflineConflicts({
-    String status = 'pending',
-  }) async {
-    final page = await adminListOfflineConflictsPage(status: status);
-    return List<Map<String, dynamic>>.from(page['items'] as List);
-  }
-
-  Future<Map<String, dynamic>> adminResolveOfflineConflict(
-    String id, {
-    String note = '',
-  }) async {
-    final result = await api.json(
-      'POST',
-      '/admin/offline-conflicts/$id/resolve',
-      body: {'note': note.trim()},
-    );
-    return Map<String, dynamic>.from(result);
   }
 
   Future<void> changePassword(

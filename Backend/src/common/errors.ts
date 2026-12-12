@@ -37,7 +37,9 @@ function validationMessage(issue: ZodError['issues'][number]): string {
     reason: 'Nhập lý do hoặc nội dung cần kiểm tra, tối đa 2000 ký tự.',
     decision: 'Chọn một kết quả xác minh trong danh sách.',
     confirmed: 'Xác nhận hủy yêu cầu trước khi tiếp tục.',
-    phone: 'Nhập số điện thoại đã đăng ký.',
+    phone: 'Nhập số điện thoại hợp lệ.',
+    email: 'Nhập địa chỉ email hợp lệ.',
+    identifier: 'Nhập email hoặc số điện thoại đã đăng ký.',
     password: 'Nhập mật khẩu tài khoản.',
   };
   return (field && messages[field]) || 'Kiểm tra lại thông tin và thử lại.';
