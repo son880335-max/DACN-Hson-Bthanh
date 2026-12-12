@@ -53,7 +53,7 @@ class PushNotificationService {
     _initialized = true;
 
     try {
-      const androidInit = AndroidInitializationSettings('@mipmap/ic_launcher');
+      const androidInit = AndroidInitializationSettings('@drawable/ic_notification');
       const initSettings = InitializationSettings(android: androidInit);
       await _localNotifications.initialize(
         settings: initSettings,
@@ -164,6 +164,8 @@ class PushNotificationService {
         channelDescription: alertChannelDescription,
         importance: Importance.high,
         priority: Priority.high,
+        icon: '@drawable/ic_notification',
+        color: Color(0xFF176B64),
       ),
     );
     await _localNotifications.show(

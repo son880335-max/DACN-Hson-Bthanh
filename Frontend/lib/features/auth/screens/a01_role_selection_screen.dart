@@ -41,27 +41,24 @@ class A01RoleSelectionScreen extends StatelessWidget {
                   // Brand Hero Header
                   Center(
                     child: Container(
-                      width: 80,
-                      height: 80,
+                      width: 84,
+                      height: 84,
+                      padding: const EdgeInsets.all(8),
                       decoration: BoxDecoration(
-                        gradient: const LinearGradient(
-                          colors: [AppColors.primary, AppColors.primaryDark],
-                          begin: Alignment.topLeft,
-                          end: Alignment.bottomRight,
-                        ),
+                        color: AppColors.surface,
                         borderRadius: BorderRadius.circular(22),
-                        boxShadow: [
+                        border: Border.all(color: AppColors.borderSubtle),
+                        boxShadow: const [
                           BoxShadow(
-                            color: AppColors.primary.withOpacity(0.3),
+                            color: Color(0x14000000),
                             blurRadius: 16,
-                            offset: const Offset(0, 6),
+                            offset: Offset(0, 6),
                           ),
                         ],
                       ),
-                      child: const Icon(
-                        Icons.flood_outlined,
-                        size: 44,
-                        color: Colors.white,
+                      child: Image.asset(
+                        'assets/images/app_logo.png',
+                        fit: BoxFit.contain,
                       ),
                     ),
                   ),
