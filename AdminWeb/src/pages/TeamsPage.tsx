@@ -111,7 +111,6 @@ export function TeamsPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-slate-900">Quản lý & Xét duyệt Đội cứu hộ</h1>
-          <p className="text-sm text-slate-500">Kiểm tra hồ sơ pháp lý, phương tiện, nhân sự và phê duyệt đội cứu hộ theo 50 mục/trang.</p>
         </div>
         <button
           type="button"

@@ -185,7 +185,6 @@ export function SettingsPage() {
     <div className="space-y-4">
       <div>
         <h1 className="text-2xl font-bold text-slate-900">Cấu hình Hệ thống & Nhật ký</h1>
-        <p className="text-sm text-slate-500">Quản trị danh mục cứu trợ, OTP/SMS, xử lý hàng đợi lỗi và audit log (50 mục/trang).</p>
       </div>
 
       <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-2">

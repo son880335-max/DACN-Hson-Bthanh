@@ -56,7 +56,6 @@ export function StatisticsPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-slate-900">Thống kê & Xuất báo cáo</h1>
-          <p className="text-sm text-slate-500">Tổng hợp hiệu quả cứu trợ, thời gian xử lý trung bình và kết xuất dữ liệu Excel (CSV UTF-8) / JSON.</p>
         </div>
         <div className="flex flex-wrap gap-1.5">
           {[
