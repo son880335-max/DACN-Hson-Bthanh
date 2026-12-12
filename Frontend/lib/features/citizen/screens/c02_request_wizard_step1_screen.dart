@@ -39,6 +39,9 @@ class _C02RequestWizardStep1ScreenState
   @override
   void initState() {
     super.initState();
+    reliefRepository.loadCatalogs().then((_) {
+      if (mounted) setState(() {});
+    });
     _draft =
         widget.draft ??
         (widget.isDraft ? reliefRepository.draft : null) ??
@@ -53,6 +56,30 @@ class _C02RequestWizardStep1ScreenState
     _urgencyLevel = v['urgency'];
     _description.text = v['description'];
     _specialNotes.text = v['specialNotes'];
+  }
+
+  int get _priorityTotal =>
+      _elderlyCount + _childrenCount + _disabledCount + _specialCount;
+
+  void _updateTotalPeople(int nextTotal) {
+    final clamped = nextTotal.clamp(1, 5000);
+    setState(() {
+      _totalPeople = clamped;
+      var excess = _priorityTotal - clamped;
+      if (excess > 0) {
+        final takeSpecial = excess.clamp(0, _specialCount);
+        _specialCount -= takeSpecial;
+        excess -= takeSpecial;
+        final takeDisabled = excess.clamp(0, _disabledCount);
+        _disabledCount -= takeDisabled;
+        excess -= takeDisabled;
+        final takeChildren = excess.clamp(0, _childrenCount);
+        _childrenCount -= takeChildren;
+        excess -= takeChildren;
+        final takeElderly = excess.clamp(0, _elderlyCount);
+        _elderlyCount -= takeElderly;
+      }
+    });
   }
 
   void _collect() {
@@ -81,7 +108,11 @@ class _C02RequestWizardStep1ScreenState
 
   Future<void> _next() async {
     _collect();
-    final error = _draft.validate(location: false);
+    final error = _draft.validate(
+      location: false,
+      allowedTypes: reliefRepository.reliefTypes,
+      allowedUrgencies: reliefRepository.urgencyLevels,
+    );
     if (error != null) {
       showFailure(context, error);
       return;
@@ -111,33 +142,46 @@ class _C02RequestWizardStep1ScreenState
     super.dispose();
   }
 
-  final List<Map<String, dynamic>> _reliefOptions = [
-    {
-      'name': 'Sơ tán',
+  static const Map<String, Map<String, dynamic>> _builtinOptionMeta = {
+    'Sơ tán': {
       'icon': Icons.transfer_within_a_station,
       'desc': 'Nước dâng cao cần xuồng di chuyển',
     },
-    {
-      'name': 'Thực phẩm',
+    'Thực phẩm': {
       'icon': Icons.restaurant,
       'desc': 'Lương khô, mì tôm, thức ăn liền',
     },
-    {
-      'name': 'Nước uống',
+    'Nước uống': {
       'icon': Icons.water_drop,
       'desc': 'Nước lọc đóng chai sạch',
     },
-    {
-      'name': 'Thuốc men',
+    'Thuốc men': {
       'icon': Icons.medical_services,
       'desc': 'Thuốc hạ sốt, tiêu hóa, bông băng',
     },
-    {
-      'name': 'Cứu hộ',
+    'Cứu hộ': {
       'icon': Icons.sos,
       'desc': 'Ứng cứu người mắc kẹt khẩn cấp',
     },
-  ];
+  };
+
+  static const Map<String, String> _urgencyDescriptions = {
+    'Khẩn cấp': 'Khẩn cấp (đang bị đe dọa tính mạng)',
+    'Cao': 'Cao (thiếu thức ăn, nước uống)',
+    'Trung bình': 'Trung bình (bị cô lập, còn đồ dự trữ)',
+  };
+
+  List<Map<String, dynamic>> get _reliefOptions => reliefRepository.reliefTypes
+      .map(
+        (name) => {
+          'name': name,
+          'icon': _builtinOptionMeta[name]?['icon'] ?? Icons.volunteer_activism,
+          'desc':
+              _builtinOptionMeta[name]?['desc'] ??
+              'Loại hỗ trợ trong danh mục đang áp dụng',
+        },
+      )
+      .toList();
 
   @override
   Widget build(BuildContext context) {
@@ -227,12 +271,6 @@ class _C02RequestWizardStep1ScreenState
                   ),
                 ),
 
-                const SizedBox(height: 16),
-
-                Text(
-                  'Yêu cầu dành cho bạn và những người cần hỗ trợ tại cùng địa điểm.',
-                  style: AppTypography.secondary,
-                ),
                 const SizedBox(height: 16),
 
                 // Loại cứu trợ cần thiết (Multi-select)
@@ -362,32 +400,52 @@ class _C02RequestWizardStep1ScreenState
                       _StepperRow(
                         label: 'Tổng số người cần hỗ trợ',
                         value: _totalPeople,
-                        onChanged: (v) => setState(() => _totalPeople = v),
+                        min: 1,
+                        max: 5000,
+                        onChanged: _updateTotalPeople,
                       ),
                       const Divider(height: 20, color: AppColors.borderSubtle),
-                      Text(
-                        'Người cần ưu tiên hỗ trợ',
-                        style: AppTypography.bodyMedium,
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              'Người cần ưu tiên hỗ trợ',
+                              style: AppTypography.bodyMedium,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            '$_priorityTotal / $_totalPeople người',
+                            style: AppTypography.secondaryMedium.copyWith(
+                              color: AppColors.primary,
+                              fontSize: 13,
+                            ),
+                          ),
+                        ],
                       ),
                       const SizedBox(height: 8),
                       _StepperRow(
                         label: 'Người cao tuổi',
                         value: _elderlyCount,
+                        max: _elderlyCount + (_totalPeople - _priorityTotal).clamp(0, _totalPeople),
                         onChanged: (v) => setState(() => _elderlyCount = v),
                       ),
                       _StepperRow(
                         label: 'Trẻ em',
                         value: _childrenCount,
+                        max: _childrenCount + (_totalPeople - _priorityTotal).clamp(0, _totalPeople),
                         onChanged: (v) => setState(() => _childrenCount = v),
                       ),
                       _StepperRow(
                         label: 'Người khuyết tật',
                         value: _disabledCount,
+                        max: _disabledCount + (_totalPeople - _priorityTotal).clamp(0, _totalPeople),
                         onChanged: (v) => setState(() => _disabledCount = v),
                       ),
                       _StepperRow(
                         label: 'Người cần chăm sóc đặc biệt',
                         value: _specialCount,
+                        max: _specialCount + (_totalPeople - _priorityTotal).clamp(0, _totalPeople),
                         onChanged: (v) => setState(() => _specialCount = v),
                       ),
                       TextField(
@@ -417,18 +475,15 @@ class _C02RequestWizardStep1ScreenState
                     children: [
                       Text('Mức độ khẩn cấp', style: AppTypography.cardTitle),
                       const SizedBox(height: 10),
-                      ...[
-                        'Khẩn cấp (đang bị đe dọa tính mạng)',
-                        'Cao (thiếu thức ăn, nước uống)',
-                        'Trung bình (bị cô lập, còn đồ dự trữ)',
-                      ].map((lvl) {
-                        final isSel = _urgencyLevel == lvl.split(' (')[0];
+                      ...reliefRepository.urgencyLevels.map((rawLevel) {
+                        final displayLabel =
+                            _urgencyDescriptions[rawLevel] ?? rawLevel;
+                        final isSel = _urgencyLevel == rawLevel;
                         return Padding(
                           padding: const EdgeInsets.only(bottom: 8),
                           child: InkWell(
-                            onTap: () => setState(
-                              () => _urgencyLevel = lvl.split(' (')[0],
-                            ),
+                            onTap: () =>
+                                setState(() => _urgencyLevel = rawLevel),
                             borderRadius: BorderRadius.circular(8),
                             child: Container(
                               padding: const EdgeInsets.all(12),
@@ -458,7 +513,7 @@ class _C02RequestWizardStep1ScreenState
                                   const SizedBox(width: 10),
                                   Expanded(
                                     child: Text(
-                                      lvl,
+                                      displayLabel,
                                       style: AppTypography.body.copyWith(
                                         fontSize: 16,
                                         fontWeight: isSel
@@ -512,16 +567,22 @@ class _C02RequestWizardStep1ScreenState
 class _StepperRow extends StatelessWidget {
   final String label;
   final int value;
+  final int min;
+  final int? max;
   final ValueChanged<int> onChanged;
 
   const _StepperRow({
     required this.label,
     required this.value,
+    this.min = 0,
+    this.max,
     required this.onChanged,
   });
 
   @override
   Widget build(BuildContext context) {
+    final canDecrement = value > min;
+    final canIncrement = max == null || value < max!;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
       child: Row(
@@ -531,11 +592,9 @@ class _StepperRow extends StatelessWidget {
           Row(
             children: [
               IconButton(
-                icon: const Icon(
-                  Icons.remove_circle_outline,
-                  color: AppColors.primary,
-                ),
-                onPressed: value > 0 ? () => onChanged(value - 1) : null,
+                icon: const Icon(Icons.remove_circle_outline),
+                color: AppColors.primary,
+                onPressed: canDecrement ? () => onChanged(value - 1) : null,
                 iconSize: 28,
               ),
               Container(
@@ -544,11 +603,9 @@ class _StepperRow extends StatelessWidget {
                 child: Text('$value', style: AppTypography.cardTitle),
               ),
               IconButton(
-                icon: const Icon(
-                  Icons.add_circle_outline,
-                  color: AppColors.primary,
-                ),
-                onPressed: () => onChanged(value + 1),
+                icon: const Icon(Icons.add_circle_outline),
+                color: AppColors.primary,
+                onPressed: canIncrement ? () => onChanged(value + 1) : null,
                 iconSize: 28,
               ),
             ],

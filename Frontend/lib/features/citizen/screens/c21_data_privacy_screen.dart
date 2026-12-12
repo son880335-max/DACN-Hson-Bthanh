@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../core/widgets/app_header.dart';
+import '../../../core/widgets/support_contact.dart';
 
 class C21DataPrivacyScreen extends StatelessWidget {
   const C21DataPrivacyScreen({super.key});
@@ -21,12 +22,12 @@ class C21DataPrivacyScreen extends StatelessWidget {
           padding: const EdgeInsets.all(20),
           children: [
             Text(
-              'Chính sách bảo vệ dữ liệu cá nhân',
+              'Bảo vệ thông tin cá nhân',
               style: AppTypography.sectionTitle,
             ),
             const SizedBox(height: 8),
             Text(
-              'Ứng dụng Cứu trợ đồng bào lũ lụt cam kết thu thập tối thiểu và bảo vệ dữ liệu cá nhân theo quy định của Nghị định 13/2023/NĐ-CP.',
+              'Ứng dụng chỉ thu thập những thông tin tối thiểu cần thiết để đội cứu hộ liên hệ và đến đúng vị trí của bạn kịp thời.',
               style: AppTypography.body,
             ),
             const SizedBox(height: 20),
@@ -34,37 +35,30 @@ class C21DataPrivacyScreen extends StatelessWidget {
               title: '1. Số điện thoại & Họ tên',
               icon: Icons.phone_android,
               content:
-                  'Chỉ dùng để xác thực tài khoản và phục vụ liên lạc cứu nạn khẩn cấp. Số điện thoại được ẩn hoàn toàn trên danh sách công khai và chỉ hiển thị cho đội cứu hộ sau khi đã nhận nhiệm vụ.',
+                  'Dùng để xác nhận tài khoản và giúp đội cứu hộ gọi liên lạc trực tiếp khi tiếp nhận nhiệm vụ. Số điện thoại được ẩn khỏi danh sách công khai.',
             ),
             const SizedBox(height: 16),
             _buildCard(
-              title: '2. Dữ liệu Vị trí GPS & Địa chỉ',
+              title: '2. Vị trí GPS & Địa chỉ',
               icon: Icons.location_on_outlined,
               content:
-                  'Tọa độ GPS giúp đội cứu trợ xác định vị trí gặp nạn. Trên hàng chờ nhiệm vụ chung, tọa độ được làm tròn 2 chữ số thập phân (~1.1 km) để bảo vệ quyền riêng tư vị trí của bạn.',
+                  'Tọa độ chỉ dùng để xác định điểm cần hỗ trợ. Khi chưa có đội nhận nhiệm vụ, vị trí chỉ hiển thị ở mức khu vực gần đúng và được xóa khỏi bộ nhớ tạm thiết bị cứu hộ sau khi hoàn thành.',
             ),
             const SizedBox(height: 16),
             _buildCard(
               title: '3. Ảnh hiện trường',
               icon: Icons.camera_alt_outlined,
               content:
-                  'Ảnh chụp là tùy chọn để cung cấp thông tin mức độ ngập lụt. Hệ thống tự động đóng dấu thời gian và tọa độ tham chiếu vào ảnh; không chia sẻ công khai ra ngoài.',
+                  'Ảnh chụp là tùy chọn giúp đội cứu hộ nắm nhanh tình trạng ngập lụt và chuẩn bị phương tiện phù hợp, không chia sẻ công khai.',
             ),
             const SizedBox(height: 16),
             _buildCard(
-              title: '4. Nhật ký kiểm toán truy cập (Access Audit)',
-              icon: Icons.history_edu_outlined,
-              content:
-                  'Mọi thao tác xem số điện thoại và tọa độ chính xác của bạn bởi Đội cứu hộ hoặc Quản trị viên đều được hệ thống ghi nhận vào nhật ký kiểm toán không thể sửa đổi.',
-            ),
-            const SizedBox(height: 16),
-            _buildCard(
-              title: '5. Quyền của Chủ thể Dữ liệu',
+              title: '4. Quyền chỉnh sửa & Xóa tài khoản',
               icon: Icons.verified_user_outlined,
               content:
-                  'Bạn có quyền xem thông tin cá nhân, yêu cầu sửa đổi nội dung yêu cầu cứu trợ trước khi được tiếp nhận, hoặc yêu cầu xóa phiên đăng nhập bất kỳ lúc nào.',
+                  'Bạn có thể cập nhật yêu cầu trước khi đội cứu hộ tiếp nhận, tắt thông báo bất kỳ lúc nào hoặc xóa tài khoản trong mục Tài khoản cá nhân khi không còn yêu cầu đang mở.',
             ),
-            const SizedBox(height: 24),
+            const SizedBox(height: 20),
             Container(
               padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
@@ -73,7 +67,7 @@ class C21DataPrivacyScreen extends StatelessWidget {
                 border: Border.all(color: AppColors.borderSubtle),
               ),
               child: Text(
-                'Lưu ý: Trong tình huống khẩn cấp đe dọa trực tiếp đến tính mạng con người, hệ thống ưu tiên cứu nạn trước theo quy định tại Điều 17 Nghị định 13/2023/NĐ-CP.',
+                'Mọi thắc mắc hoặc góp ý kỹ thuật vui lòng gửi về $teamSupportEmail.',
                 style: AppTypography.secondaryMedium.copyWith(
                   color: AppColors.primaryDark,
                 ),

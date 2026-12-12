@@ -14,15 +14,13 @@ import 'package:flood_relief_app/core/theme/app_theme.dart';
 import 'package:flood_relief_app/core/widgets/app_button.dart';
 import 'package:flood_relief_app/features/auth/screens/a01_role_selection_screen.dart';
 import 'package:flood_relief_app/features/auth/screens/a02_citizen_login_screen.dart';
-import 'package:flood_relief_app/features/admin/screens/m01_admin_login_screen.dart';
-import 'package:flood_relief_app/features/admin/screens/admin_shell_screen.dart';
 import 'package:flood_relief_app/features/citizen/screens/citizen_shell_screen.dart';
+import 'package:flood_relief_app/main.dart';
 import 'package:flood_relief_app/features/citizen/screens/c06_request_wizard_step4_review_submit_screen.dart';
 import 'package:flood_relief_app/features/citizen/screens/c08_request_detail_waiting_screen.dart';
 import 'package:flood_relief_app/features/rescue/screens/r01_rescue_login_screen.dart';
 import 'package:flood_relief_app/features/rescue/screens/rescue_shell_screen.dart';
 import 'package:flood_relief_app/features/rescue/screens/r17_offline_download_screen.dart';
-import 'package:flood_relief_app/features/rescue/screens/r13_rescue_navigation_route_screen.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -78,6 +76,24 @@ void main() {
             };
           } else if (r.url.path.endsWith('/requests/$requestId')) {
             body = item();
+          } else if (r.url.path.endsWith('/admin/dashboard')) {
+            body = {
+              'totals': {
+                'totalRequests': 0,
+                'waiting': 0,
+                'pendingVerification': 0,
+                'needsInfo': 0,
+                'active': 0,
+                'travelling': 0,
+                'arrived': 0,
+                'completed': 0,
+                'approvedTeams': 0,
+                'pendingTeams': 0,
+              },
+              'byUrgency': <Json>[],
+              'byArea': <Json>[],
+              'priorityQueue': <Json>[],
+            };
           } else {
             body = {'items': <Json>[], 'nextCursor': null};
           }
@@ -114,17 +130,17 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  for (final role in ['citizen', 'rescue', 'admin']) {
+  for (final role in ['citizen', 'rescue']) {
     testWidgets(
       '$role login clears authentication history; Back never returns to login',
       (tester) async {
         repository(role);
         final navigator = GlobalKey<NavigatorState>();
         await render(tester, const A01RoleSelectionScreen(), navigator);
+        expect(find.text('Dành cho quản trị viên'), findsNothing);
         final login = switch (role) {
           'citizen' => const A02CitizenLoginScreen(),
-          'rescue' => const R01RescueLoginScreen(),
-          _ => const M01AdminLoginScreen(),
+          _ => const R01RescueLoginScreen(),
         };
         navigator.currentState!.push(
           MaterialPageRoute<void>(builder: (_) => login),
@@ -143,7 +159,6 @@ void main() {
         expect(reliefRepository.signedIn, isTrue);
         expect(find.byType(A02CitizenLoginScreen), findsNothing);
         expect(find.byType(R01RescueLoginScreen), findsNothing);
-        expect(find.byType(M01AdminLoginScreen), findsNothing);
         expect(calls.where((c) => c.startsWith('DELETE')), isEmpty);
       },
     );
@@ -172,6 +187,10 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      final consent = find.byType(Checkbox);
+      await tester.ensureVisible(consent);
+      await tester.tap(consent);
+      await tester.pumpAndSettle();
       final send = find.widgetWithText(AppButton, 'Gửi yêu cầu cứu trợ');
       await tester.ensureVisible(send);
       await tester.tap(send);
@@ -193,7 +212,7 @@ void main() {
       expect(reliefRepository.signedIn, isTrue);
     },
   );
-  for (final role in ['citizen', 'rescue', 'admin']) {
+  for (final role in ['citizen', 'rescue']) {
     testWidgets(
       '$role system Back from a secondary tab returns to the first tab',
       (tester) async {
@@ -201,13 +220,12 @@ void main() {
         await reliefRepository.login('+12025550101', 'test', role);
         final Widget shell = switch (role) {
           'citizen' => const CitizenShellScreen(initialIndex: 1),
-          'rescue' => const RescueShellScreen(initialIndex: 2),
-          _ => const AdminShellScreen(initialIndex: 1),
+          _ => const RescueShellScreen(initialIndex: 2),
         };
         final navigator = GlobalKey<NavigatorState>();
         await render(tester, shell, navigator);
         if (role == 'rescue') {
-          expect(find.byType(R17OfflineDownloadScreen), findsOneWidget);
+          expect(find.text('Đã xử lý'), findsWidgets);
           expect(find.byTooltip('Quay lại'), findsNothing);
         }
         await tester.binding.handlePopRoute();
@@ -223,8 +241,7 @@ void main() {
         expect(
           find.text(switch (role) {
             'citizen' => 'Cứu trợ lũ lụt',
-            'rescue' => 'Nhiệm vụ chờ nhận',
-            _ => 'Tổng quan cứu trợ (minh họa)',
+            _ => 'Nhiệm vụ cứu trợ',
           }),
           findsOneWidget,
         );
@@ -232,26 +249,30 @@ void main() {
     );
   }
   testWidgets(
-    'offline preview keeps the rescue shell and Back returns to its tab',
+    'cached admin role on mobile app redirects to web portal notice',
+    (tester) async {
+      repository('admin');
+      await reliefRepository.login('+12025550101', 'test', 'admin');
+      await tester.binding.setSurfaceSize(const Size(390, 844));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(const FloodReliefApp());
+      await tester.pumpAndSettle();
+      expect(find.text('Cổng quản trị đã chuyển sang Web'), findsOneWidget);
+      expect(find.text('Đăng xuất'), findsOneWidget);
+    },
+  );
+  testWidgets(
+    'hazards screen keeps the rescue shell and Back returns to missions tab',
     (tester) async {
       repository('rescue');
       await reliefRepository.login('+12025550101', 'test', 'rescue');
       final navigator = GlobalKey<NavigatorState>();
-      await render(tester, const RescueShellScreen(initialIndex: 2), navigator);
-      final preview = find.widgetWithText(AppButton, 'Xem bản đồ minh họa');
-      await tester.ensureVisible(preview);
-      await tester.tap(preview);
-      await tester.pump();
-      await tester.pump(const Duration(seconds: 2));
+      await render(tester, const RescueShellScreen(initialIndex: 0), navigator);
+      final hazardStrip = find.textContaining('điểm nguy hiểm tại');
+      await tester.ensureVisible(hazardStrip);
+      await tester.tap(hazardStrip);
       await tester.pumpAndSettle();
-      await tester.tap(
-        find.descendant(
-          of: find.byType(AlertDialog),
-          matching: find.text('Xem bản đồ minh họa'),
-        ),
-      );
-      await tester.pumpAndSettle();
-      expect(find.byType(R13RescueNavigationRouteScreen), findsOneWidget);
+      expect(find.text('Khu vực nguy hiểm'), findsOneWidget);
       await tester.tap(find.byTooltip('Quay lại'));
       await tester.pumpAndSettle();
       expect(find.byType(R17OfflineDownloadScreen), findsOneWidget);
@@ -259,7 +280,7 @@ void main() {
         tester
             .widget<BottomNavigationBar>(find.byType(BottomNavigationBar))
             .currentIndex,
-        2,
+        0,
       );
       expect(navigator.currentState!.canPop(), isFalse);
       expect(reliefRepository.signedIn, isTrue);

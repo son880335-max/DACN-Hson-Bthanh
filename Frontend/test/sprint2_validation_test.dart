@@ -47,6 +47,7 @@ void main() {
       {'longitude': 181},
       {'locationConfirmedAt': 'invalid'},
       {'locationSource': 'unknown'},
+      {'elderly': 2, 'children': 2, 'disabled': 1, 'special': 0},
     ];
     for (final override in invalid) {
       final draft = validDraft()..values.addAll(override);
@@ -54,14 +55,14 @@ void main() {
     }
   });
   test(
-    'zero coordinates, a landmark and overlapping care groups remain valid',
+    'zero coordinates, a landmark and valid care groups within total people succeed',
     () {
       final draft = validDraft()
         ..values.addAll({
-          'elderly': 4,
-          'children': 4,
-          'disabled': 4,
-          'special': 4,
+          'elderly': 1,
+          'children': 1,
+          'disabled': 1,
+          'special': 1,
         });
       expect(draft.validate(), isNull);
       draft.values.remove('latitude');

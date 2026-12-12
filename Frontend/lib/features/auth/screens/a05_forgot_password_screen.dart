@@ -1,11 +1,13 @@
 import 'package:flutter/material.dart';
 
+import '../../../core/data/api_client.dart';
 import '../../../core/data/relief_repository.dart';
-import '../../../core/widgets/sync_status.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../core/widgets/app_button.dart';
 import '../../../core/widgets/app_header.dart';
+import '../../../core/widgets/sync_status.dart';
+import 'a04_otp_verification_screen.dart';
 
 class A05ForgotPasswordScreen extends StatefulWidget {
   final String userRole; // 'citizen' or 'rescue'
@@ -19,22 +21,44 @@ class A05ForgotPasswordScreen extends StatefulWidget {
 
 class _A05ForgotPasswordScreenState extends State<A05ForgotPasswordScreen> {
   final _phoneController = TextEditingController();
+  bool _isLoading = false;
+
+  @override
+  void dispose() {
+    _phoneController.dispose();
+    super.dispose();
+  }
 
   Future<void> _sendOtp() async {
+    final phone = _phoneController.text.trim();
+    if (phone.isEmpty) {
+      showFailure(context, 'Vui lòng nhập số điện thoại.');
+      return;
+    }
+    setState(() => _isLoading = true);
     try {
-      await reliefRepository.api.json(
-        'POST',
-        '/auth/recovery',
-        body: {'phone': _phoneController.text.trim()},
+      final res = await reliefRepository.requestPasswordRecovery(phone);
+      if (!mounted) return;
+      final wait = (res['resendAfterSeconds'] as num?)?.toInt() ?? 60;
+      final resetOk = await Navigator.of(context).push<bool>(
+        MaterialPageRoute(
+          builder: (_) => A04OtpVerificationScreen(
+            phoneNumber: phone,
+            userRole: widget.userRole,
+            nextAction: 'forgot_password',
+            initialResendAfterSeconds: wait,
+          ),
+        ),
       );
-      if (mounted) {
-        showFailure(
-          context,
-          'Hiện chưa gửi được mã xác minh. Mật khẩu của bạn chưa thay đổi.',
-        );
+      if (resetOk == true && mounted) {
+        Navigator.of(context).pop();
       }
+    } on ApiFailure catch (error) {
+      if (mounted) showFailure(context, error.message);
     } catch (error) {
       if (mounted) showFailure(context, error);
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
@@ -45,7 +69,7 @@ class _A05ForgotPasswordScreenState extends State<A05ForgotPasswordScreen> {
     return Scaffold(
       backgroundColor: AppColors.canvas,
       appBar: AppHeader(
-        title: isRescue ? 'Quên mật khẩu' : 'Quên mật khẩu',
+        title: 'Quên mật khẩu',
         showBackButton: true,
         onBack: () => Navigator.of(context).pop(),
       ),
@@ -88,8 +112,8 @@ class _A05ForgotPasswordScreenState extends State<A05ForgotPasswordScreen> {
                       const SizedBox(height: 8),
                       Text(
                         isRescue
-                            ? 'Nhập số điện thoại đã đăng ký cho đội. Hiện chưa thể gửi mã xác minh qua SMS.'
-                            : 'Nhập số điện thoại đã đăng ký. Hiện chưa thể gửi mã xác minh qua SMS.',
+                            ? 'Nhập số điện thoại đã đăng ký cho đội để nhận mã OTP đặt lại mật khẩu.'
+                            : 'Nhập số điện thoại đã xác thực để nhận mã OTP đặt lại mật khẩu.',
                         textAlign: TextAlign.center,
                         style: AppTypography.secondary,
                       ),
@@ -116,6 +140,7 @@ class _A05ForgotPasswordScreenState extends State<A05ForgotPasswordScreen> {
                       AppButton(
                         text: 'Gửi mã xác minh',
                         icon: Icons.send,
+                        isLoading: _isLoading,
                         onPressed: _sendOtp,
                       ),
                     ],

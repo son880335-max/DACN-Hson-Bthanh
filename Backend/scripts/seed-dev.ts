@@ -4,7 +4,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { hash } from '@node-rs/argon2';
 import { loadConfig } from '../src/common/config.js';
 import { createDatabase } from '../src/common/database.js';
-import { passwordOptions } from '../src/auth/auth.service.js';
+import { ADMIN_PERMISSIONS, passwordOptions } from '../src/auth/auth.service.js';
 
 async function main() {
   const config = loadConfig();
@@ -13,7 +13,7 @@ async function main() {
   const definitions = [
     { phone: '+12025550101', displayName: 'Tài khoản thử nghiệm người dân', role: 'citizen', permissions: [] },
     { phone: '+12025550102', displayName: 'Tài khoản thử nghiệm đội cứu hộ', role: 'rescue', permissions: [] },
-    { phone: '+12025550103', displayName: 'Tài khoản thử nghiệm quản trị', role: 'admin', permissions: ['requests:read', 'requests:review'] },
+    { phone: '+12025550103', displayName: 'Tài khoản thử nghiệm quản trị', role: 'admin', permissions: [...ADMIN_PERMISSIONS] },
   ];
   const credentials = [];
   try {

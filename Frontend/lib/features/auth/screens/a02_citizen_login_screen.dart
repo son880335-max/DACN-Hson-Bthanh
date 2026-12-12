@@ -1,17 +1,30 @@
 import 'package:flutter/material.dart';
 
 import '../../../core/data/relief_repository.dart';
-import '../../../core/widgets/sync_status.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../core/widgets/app_button.dart';
 import '../../../core/widgets/app_header.dart';
+import '../../../core/widgets/sync_status.dart';
 import '../../citizen/screens/citizen_shell_screen.dart';
+import '../../rescue/screens/rescue_shell_screen.dart';
 import 'a03_citizen_register_screen.dart';
 import 'a05_forgot_password_screen.dart';
+import 'r02_rescue_register_screen.dart';
 
 class A02CitizenLoginScreen extends StatefulWidget {
-  const A02CitizenLoginScreen({super.key});
+  final bool returnResultOnSuccess;
+  final String? initialPhone;
+  final bool allowRoleSwitch;
+  final String initialRole; // 'citizen' or 'rescue'
+
+  const A02CitizenLoginScreen({
+    super.key,
+    this.returnResultOnSuccess = false,
+    this.initialPhone,
+    this.allowRoleSwitch = false,
+    this.initialRole = 'citizen',
+  });
 
   @override
   State<A02CitizenLoginScreen> createState() => _A02CitizenLoginScreenState();
@@ -20,8 +33,20 @@ class A02CitizenLoginScreen extends StatefulWidget {
 class _A02CitizenLoginScreenState extends State<A02CitizenLoginScreen> {
   final _phoneController = TextEditingController();
   final _passwordController = TextEditingController();
+  late String _selectedRole;
   bool _obscurePassword = true;
   bool _isLoading = false;
+
+  bool get _isRescue => _selectedRole == 'rescue';
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedRole = widget.initialRole == 'rescue' ? 'rescue' : 'citizen';
+    if (widget.initialPhone != null && widget.initialPhone!.isNotEmpty) {
+      _phoneController.text = widget.initialPhone!;
+    }
+  }
 
   Future<void> _login() async {
     if (_isLoading) return;
@@ -30,9 +55,20 @@ class _A02CitizenLoginScreenState extends State<A02CitizenLoginScreen> {
       await reliefRepository.login(
         _phoneController.text,
         _passwordController.text,
-        'citizen',
+        _selectedRole,
       );
       if (!mounted) return;
+      if (_isRescue) {
+        Navigator.of(context).pushAndRemoveUntil(
+          MaterialPageRoute(builder: (_) => const RescueShellScreen()),
+          (_) => false,
+        );
+        return;
+      }
+      if (widget.returnResultOnSuccess) {
+        Navigator.of(context).pop(true);
+        return;
+      }
       Navigator.of(context).pushAndRemoveUntil(
         MaterialPageRoute(builder: (_) => const CitizenShellScreen()),
         (_) => false,
@@ -66,6 +102,27 @@ class _A02CitizenLoginScreenState extends State<A02CitizenLoginScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                if (widget.allowRoleSwitch) ...[
+                  SegmentedButton<String>(
+                    showSelectedIcon: false,
+                    segments: const [
+                      ButtonSegment<String>(
+                        value: 'citizen',
+                        label: Text('Người dân'),
+                      ),
+                      ButtonSegment<String>(
+                        value: 'rescue',
+                        label: Text('Đội cứu hộ'),
+                      ),
+                    ],
+                    selected: {_selectedRole},
+                    onSelectionChanged: (selection) {
+                      setState(() => _selectedRole = selection.first);
+                    },
+                  ),
+                  const SizedBox(height: 16),
+                ],
+
                 // Header card
                 Container(
                   padding: const EdgeInsets.all(16),
@@ -76,20 +133,25 @@ class _A02CitizenLoginScreenState extends State<A02CitizenLoginScreen> {
                   ),
                   child: Column(
                     children: [
-                      const CircleAvatar(
+                      CircleAvatar(
                         radius: 28,
                         backgroundColor: AppColors.primaryContainer,
                         child: Icon(
-                          Icons.person,
+                          _isRescue ? Icons.directions_boat : Icons.person,
                           color: AppColors.primary,
                           size: 32,
                         ),
                       ),
                       const SizedBox(height: 12),
-                      Text('Người dân', style: AppTypography.cardTitle),
+                      Text(
+                        _isRescue ? 'Đội cứu hộ' : 'Người dân',
+                        style: AppTypography.cardTitle,
+                      ),
                       const SizedBox(height: 4),
                       Text(
-                        'Dùng số điện thoại đã đăng ký để đăng nhập.',
+                        _isRescue
+                            ? 'Đăng nhập bằng số điện thoại đã đăng ký cho đội cứu hộ.'
+                            : 'Dùng số điện thoại đã đăng ký để đăng nhập.',
                         style: AppTypography.secondary,
                         textAlign: TextAlign.center,
                       ),
@@ -151,7 +213,9 @@ class _A02CitizenLoginScreenState extends State<A02CitizenLoginScreen> {
                     onPressed: () {
                       Navigator.of(context).push(
                         MaterialPageRoute(
-                          builder: (_) => const A05ForgotPasswordScreen(),
+                          builder: (_) => A05ForgotPasswordScreen(
+                            userRole: _selectedRole,
+                          ),
                         ),
                       );
                     },
@@ -179,17 +243,37 @@ class _A02CitizenLoginScreenState extends State<A02CitizenLoginScreen> {
                 Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    Text('Chưa có tài khoản? ', style: AppTypography.secondary),
+                    Text(
+                      _isRescue ? 'Chưa đăng ký đội? ' : 'Chưa có tài khoản? ',
+                      style: AppTypography.secondary,
+                    ),
                     TextButton(
-                      onPressed: () {
-                        Navigator.of(context).push(
+                      onPressed: () async {
+                        if (_isRescue) {
+                          await Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) => const R02RescueRegisterScreen(),
+                            ),
+                          );
+                          return;
+                        }
+                        final registeredPhone =
+                            await Navigator.of(context).push<String>(
                           MaterialPageRoute(
-                            builder: (_) => const A03CitizenRegisterScreen(),
+                            builder: (_) => A03CitizenRegisterScreen(
+                              returnResultOnSuccess:
+                                  widget.returnResultOnSuccess,
+                            ),
                           ),
                         );
+                        if (registeredPhone != null &&
+                            registeredPhone.isNotEmpty &&
+                            mounted) {
+                          _phoneController.text = registeredPhone;
+                        }
                       },
                       child: Text(
-                        'Đăng ký',
+                        _isRescue ? 'Đăng ký đội cứu hộ' : 'Đăng ký',
                         style: AppTypography.secondaryMedium.copyWith(
                           color: AppColors.primary,
                         ),

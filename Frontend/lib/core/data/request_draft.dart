@@ -23,6 +23,8 @@ class RequestDraft {
              'urgency': 'Cao',
              'address': '',
              'landmark': '',
+             'isEmergency': false,
+             'legalBasis': 'consent',
              'evidenceIds': <String>[],
            },
        photos = photos ?? [];
@@ -36,21 +38,49 @@ class RequestDraft {
     'requestId': requestId,
     'revision': revision,
   };
-  factory RequestDraft.fromJson(Json json) => RequestDraft(
-    values: Map<String, dynamic>.from(json['values']),
-    requestId: json['requestId'],
-    revision: json['revision'],
-    photos: (json['photos'] as List? ?? [])
-        .map((e) => Map<String, dynamic>.from(e))
-        .toList(),
-  );
-  factory RequestDraft.fromRequest(Json request) => RequestDraft(
-    values: Map<String, dynamic>.from(request['data']),
-    requestId: request['id'],
-    revision: request['revision'],
-  );
-  String? validate({bool location = true}) {
-    const types = ['Sơ tán', 'Thực phẩm', 'Nước uống', 'Thuốc men', 'Cứu hộ'];
+  factory RequestDraft.fromJson(Json json) {
+    final raw = Map<String, dynamic>.from(json['values'] as Map);
+    return RequestDraft(
+      values: {
+        'isEmergency': false,
+        'legalBasis': 'consent',
+        ...raw,
+      },
+      requestId: json['requestId'],
+      revision: json['revision'],
+      photos: (json['photos'] as List? ?? [])
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList(),
+    );
+  }
+  factory RequestDraft.fromRequest(Json request) {
+    final raw = Map<String, dynamic>.from(request['data'] as Map);
+    return RequestDraft(
+      values: {
+        'isEmergency': request['isEmergency'] == true,
+        'legalBasis': (request['legalBasis'] ?? 'consent').toString(),
+        ...raw,
+      },
+      requestId: request['id'],
+      revision: request['revision'],
+    );
+  }
+  static const defaultReliefTypes = [
+    'Sơ tán',
+    'Thực phẩm',
+    'Nước uống',
+    'Thuốc men',
+    'Cứu hộ',
+  ];
+  static const defaultUrgencyLevels = ['Khẩn cấp', 'Cao', 'Trung bình'];
+
+  String? validate({
+    bool location = true,
+    List<String>? allowedTypes,
+    List<String>? allowedUrgencies,
+  }) {
+    final types = allowedTypes ?? defaultReliefTypes;
+    final urgencies = allowedUrgencies ?? defaultUrgencyLevels;
     final selected = values['types'];
     if (selected is! List || selected.isEmpty) {
       return 'Chọn ít nhất một loại hỗ trợ.';
@@ -60,22 +90,32 @@ class RequestDraft {
       return 'Chọn loại hỗ trợ trong danh sách, không chọn trùng.';
     }
     final people = values['people'];
-    if (people is! int || people < 1 || people > 2147483647) {
-      return 'Nhập số người cần hỗ trợ bằng số nguyên dương.';
+    if (people is! int || people < 1 || people > 5000) {
+      return 'Nhập số người cần hỗ trợ từ 1 đến 5000.';
     }
+    var prioritySum = 0;
     for (final key in ['elderly', 'children', 'disabled', 'special']) {
       final count = values[key];
       if (count is! int || count < 0 || count > people) {
         return 'Số người trong mỗi nhóm phải từ 0 đến tổng số người cần hỗ trợ.';
       }
+      prioritySum += count;
+    }
+    if (prioritySum > people) {
+      return 'Tổng số người trong các nhóm ưu tiên ($prioritySum) không được vượt quá tổng số người cần hỗ trợ ($people).';
+    }
+    final isEmergency = values['isEmergency'] == true;
+    final legalBasis = (values['legalBasis'] ?? 'consent').toString();
+    if (!['consent', 'vital_interest'].contains(legalBasis)) {
+      return 'Căn cứ pháp lý xử lý dữ liệu chưa hợp lệ.';
     }
     final description = values['description'];
     if (description is! String ||
-        description.trim().isEmpty ||
+        (!isEmergency && description.trim().isEmpty) ||
         description.trim().length > 4000) {
       return 'Nhập mô tả tình trạng, tối đa 4000 ký tự.';
     }
-    if (!['Khẩn cấp', 'Cao', 'Trung bình'].contains(values['urgency'])) {
+    if (!urgencies.contains(values['urgency'])) {
       return 'Chọn mức độ khẩn cấp trong danh sách.';
     }
     for (final entry in {

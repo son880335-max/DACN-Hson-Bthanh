@@ -65,4 +65,49 @@ test('loadConfig validates sslmode on production DATABASE_URL unless DB_ALLOW_IN
   assert.equal(prodInsecure.NODE_ENV, 'production');
   assert.equal(prodInsecure.DB_ALLOW_INSECURE, true);
   assert.equal(prodInsecure.TRUST_PROXY, true);
+
+  // Production with DEMO_AUTO_VERIFY=true: throws error
+  assert.throws(
+    () => loadConfig({
+      ...baseEnv,
+      NODE_ENV: 'production',
+      DATABASE_URL: 'postgresql://user:pass@127.0.0.1:5432/db?sslmode=require',
+      DEMO_AUTO_VERIFY: 'true',
+    }),
+    /DEMO_AUTO_VERIFY is not allowed in production/
+  );
+
+  // Production with OTP_SENDER_MODE=console: throws error
+  assert.throws(
+    () => loadConfig({
+      ...baseEnv,
+      NODE_ENV: 'production',
+      DATABASE_URL: 'postgresql://user:pass@127.0.0.1:5432/db?sslmode=require',
+      OTP_SENDER_MODE: 'console',
+    }),
+    /OTP_SENDER_MODE=console is not allowed in production/
+  );
+
+  // Production with SMS_WEBHOOK_MODE=simulator: throws error
+  assert.throws(
+    () => loadConfig({
+      ...baseEnv,
+      NODE_ENV: 'production',
+      DATABASE_URL: 'postgresql://user:pass@127.0.0.1:5432/db?sslmode=require',
+      SMS_WEBHOOK_MODE: 'simulator',
+    }),
+    /SMS_WEBHOOK_MODE=simulator is not allowed in production/
+  );
+
+  // Production with SMS_WEBHOOK_MODE=webhook without valid secret: throws error
+  assert.throws(
+    () => loadConfig({
+      ...baseEnv,
+      NODE_ENV: 'production',
+      DATABASE_URL: 'postgresql://user:pass@127.0.0.1:5432/db?sslmode=require',
+      SMS_WEBHOOK_MODE: 'webhook',
+      SMS_WEBHOOK_SECRET: 'short',
+    }),
+    /SMS_WEBHOOK_SECRET \(min 16 chars\) is required/
+  );
 });

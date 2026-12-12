@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:geolocator/geolocator.dart';
 
 import '../../../core/widgets/location_picker.dart';
+import '../../../core/widgets/permission_helper.dart';
+import '../../../core/widgets/vietnam_map_widget.dart';
 import '../../../core/data/relief_repository.dart';
 import '../../../core/data/request_draft.dart';
 import '../../../core/widgets/sync_status.dart';
@@ -56,11 +58,16 @@ class _C03RequestWizardStep2LocationScreenState
     _landmarkController.text = _draft.values['landmark'];
     if (_draft.values['latitude'] != null) {
       _gpsStatus =
-          'Vị trí đã lưu: ${_draft.values['latitude']}, ${_draft.values['longitude']}';
+          'Đã xác nhận vị trí trên bản đồ (${_draft.values['locationSource'] == 'gps' ? 'GPS' : 'Đã ghim'}).';
     }
   }
 
-  void _confirm(double latitude, double longitude, String source) {
+  void _confirm(
+    double latitude,
+    double longitude,
+    String source, {
+    String? label,
+  }) {
     setState(() {
       _draft.values.addAll({
         'latitude': latitude,
@@ -68,8 +75,13 @@ class _C03RequestWizardStep2LocationScreenState
         'locationSource': source,
         'locationConfirmedAt': DateTime.now().toUtc().toIso8601String(),
       });
+      if (label != null &&
+          label.trim().isNotEmpty &&
+          _addressController.text.trim().isEmpty) {
+        _addressController.text = label.trim();
+      }
       _gpsStatus =
-          'Tọa độ: ${latitude.toStringAsFixed(6)}, ${longitude.toStringAsFixed(6)} — ${source == 'gps' ? 'GPS' : 'Đã ghim'}';
+          'Đã xác nhận vị trí trên bản đồ (${source == 'gps' ? 'GPS' : 'Đã ghim'}).';
     });
   }
 
@@ -77,16 +89,26 @@ class _C03RequestWizardStep2LocationScreenState
     if (_isLocating) return;
     setState(() => _isLocating = true);
     try {
-      if (!await Geolocator.isLocationServiceEnabled()) {
-        throw 'Định vị đang tắt. Bạn có thể ghim điểm trên bản đồ.';
-      }
-      var permission = await Geolocator.checkPermission();
-      if (permission == LocationPermission.denied) {
-        permission = await Geolocator.requestPermission();
-      }
-      if (permission == LocationPermission.denied ||
-          permission == LocationPermission.deniedForever) {
-        throw 'Chưa có quyền vị trí. Bạn có thể ghim điểm trên bản đồ.';
+      final outcome = await PermissionHelper.ensureLocationPermission(
+        context,
+        rationale:
+            'Ứng dụng cần vị trí GPS để xác định chính xác địa điểm cần cứu trợ của bạn.',
+      );
+      if (outcome != PermissionOutcome.granted) {
+        if (mounted) {
+          setState(
+            () => _gpsStatus = outcome == PermissionOutcome.serviceDisabled
+                ? 'Không lấy được GPS. Định vị đang tắt — hãy bật GPS hoặc chạm bản đồ để ghim vị trí.'
+                : 'Không lấy được GPS. Chưa có quyền vị trí — bạn có thể ghim điểm trực tiếp trên bản đồ.',
+          );
+          if (outcome == PermissionOutcome.denied) {
+            showFailure(
+              context,
+              'Chưa có quyền vị trí. Bạn có thể ghim điểm trên bản đồ.',
+            );
+          }
+        }
+        return;
       }
       final position = await Geolocator.getCurrentPosition(
         locationSettings: const LocationSettings(
@@ -106,12 +128,17 @@ class _C03RequestWizardStep2LocationScreenState
         ),
       );
       if (location != null && mounted) {
-        _confirm(location.latitude, location.longitude, location.source);
+        _confirm(
+          location.latitude,
+          location.longitude,
+          location.source,
+          label: location.label,
+        );
       }
     } catch (error) {
       if (mounted) {
         setState(
-          () => _gpsStatus = 'Không lấy được GPS. Hãy ghim vị trí hoặc nhập tọa độ đã xác nhận.',
+          () => _gpsStatus = 'Không lấy được GPS. Hãy chạm bản đồ hoặc tìm địa điểm để ghim vị trí.',
         );
         showFailure(context, error);
       }
@@ -129,7 +156,12 @@ class _C03RequestWizardStep2LocationScreenState
       ),
     );
     if (location != null && mounted) {
-      _confirm(location.latitude, location.longitude, 'pin');
+      _confirm(
+        location.latitude,
+        location.longitude,
+        'pin',
+        label: location.label,
+      );
     }
   }
 
@@ -257,41 +289,50 @@ class _C03RequestWizardStep2LocationScreenState
                     borderRadius: BorderRadius.circular(14),
                     border: Border.all(color: AppColors.border),
                   ),
-                  child: Stack(
-                    children: [
-                      Positioned.fill(
-                        child: TextButton(
-                          onPressed: _pickLocation,
-                          child: const SizedBox.expand(),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(13),
+                    child: Stack(
+                      children: [
+                        VietnamMapWidget(
+                          height: 220,
+                          centerLat:
+                              (_draft.values['latitude'] as num?)?.toDouble() ??
+                              16.0,
+                          centerLon:
+                              (_draft.values['longitude'] as num?)?.toDouble() ??
+                              107.5,
+                          zoom: _draft.values['latitude'] == null ? 5.2 : 14.5,
+                          markers: [
+                            if (_draft.values['latitude'] != null &&
+                                _draft.values['longitude'] != null)
+                              MapMarkerPoint(
+                                id: 'preview-pin',
+                                latitude: (_draft.values['latitude'] as num)
+                                    .toDouble(),
+                                longitude: (_draft.values['longitude'] as num)
+                                    .toDouble(),
+                                label: 'Vị trí đã chọn',
+                                colorHex: '#DC2626',
+                                radius: 10,
+                              ),
+                          ],
+                          onTap: (_, __) => _pickLocation(),
                         ),
-                      ),
-                      Center(
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            const Icon(
-                              Icons.location_on,
-                              size: 48,
-                              color: AppColors.danger,
-                            ),
-                            const SizedBox(height: 6),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 4,
-                              ),
-                              decoration: BoxDecoration(
-                                color: AppColors.surface,
-                                borderRadius: BorderRadius.circular(6),
-                                boxShadow: const [
-                                  BoxShadow(
-                                    color: Colors.black12,
-                                    blurRadius: 4,
-                                  ),
-                                ],
-                              ),
-                              child: TextButton(
-                                onPressed: _pickLocation,
+                        Positioned(
+                          right: 12,
+                          top: 12,
+                          child: Material(
+                            color: AppColors.surface.withValues(alpha: 0.94),
+                            borderRadius: BorderRadius.circular(8),
+                            elevation: 2,
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(8),
+                              onTap: _pickLocation,
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 6,
+                                ),
                                 child: Text(
                                   _draft.values['latitude'] == null
                                       ? 'Chạm để ghim vị trí'
@@ -300,29 +341,29 @@ class _C03RequestWizardStep2LocationScreenState
                                 ),
                               ),
                             ),
-                          ],
+                          ),
                         ),
-                      ),
-                      Positioned(
-                        right: 12,
-                        bottom: 12,
-                        child: FloatingActionButton.small(
-                          tooltip: 'Lấy vị trí hiện tại',
-                          onPressed: _isLocating ? null : _getCurrentGps,
-                          backgroundColor: AppColors.surface,
-                          foregroundColor: AppColors.primary,
-                          child: _isLocating
-                              ? const SizedBox(
-                                  width: 18,
-                                  height: 18,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                  ),
-                                )
-                              : const Icon(Icons.my_location),
+                        Positioned(
+                          right: 12,
+                          bottom: 12,
+                          child: FloatingActionButton.small(
+                            tooltip: 'Lấy vị trí hiện tại',
+                            onPressed: _isLocating ? null : _getCurrentGps,
+                            backgroundColor: AppColors.surface,
+                            foregroundColor: AppColors.primary,
+                            child: _isLocating
+                                ? const SizedBox(
+                                    width: 18,
+                                    height: 18,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Icon(Icons.my_location),
+                          ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
 

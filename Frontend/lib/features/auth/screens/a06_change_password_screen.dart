@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../../../core/data/api_client.dart';
+import '../../../core/data/relief_repository.dart';
 import '../../../core/widgets/sync_status.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
@@ -20,13 +22,58 @@ class _A06ChangePasswordScreenState extends State<A06ChangePasswordScreen> {
   final _confirmPasswordController = TextEditingController();
   bool _obscureCurrent = true;
   bool _obscureNew = true;
-  final bool _isLoading = false;
+  bool _isLoading = false;
 
-  void _handleChangePassword() {
-    showFailure(
-      context,
-      'Chức năng đổi mật khẩu chưa khả dụng. Mật khẩu hiện tại chưa thay đổi.',
-    );
+  @override
+  void dispose() {
+    _currentPasswordController.dispose();
+    _newPasswordController.dispose();
+    _confirmPasswordController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _handleChangePassword() async {
+    final current = _currentPasswordController.text;
+    final newPass = _newPasswordController.text;
+    final confirm = _confirmPasswordController.text;
+
+    if (current.isEmpty) {
+      showFailure(context, 'Vui lòng nhập mật khẩu hiện tại.');
+      return;
+    }
+    if (newPass.length < 8) {
+      showFailure(context, 'Mật khẩu mới phải có ít nhất 8 ký tự.');
+      return;
+    }
+    if (newPass == current) {
+      showFailure(context, 'Mật khẩu mới phải khác mật khẩu hiện tại.');
+      return;
+    }
+    if (newPass != confirm) {
+      showFailure(context, 'Mật khẩu xác nhận không khớp.');
+      return;
+    }
+
+    setState(() => _isLoading = true);
+    try {
+      await reliefRepository.changePassword(current, newPass);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Đổi mật khẩu thành công.'),
+          backgroundColor: AppColors.primary,
+        ),
+      );
+      Navigator.of(context).pop();
+    } on ApiFailure catch (error) {
+      if (mounted) showFailure(context, error.message);
+    } catch (_) {
+      if (mounted) {
+        showFailure(context, 'Đổi mật khẩu không thành công. Vui lòng thử lại.');
+      }
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
+    }
   }
 
   @override

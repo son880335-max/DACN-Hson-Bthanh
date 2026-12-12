@@ -1,7 +1,12 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:flood_relief_app/core/data/place_search.dart';
 import 'package:flood_relief_app/core/data/request_draft.dart';
 import 'package:flood_relief_app/core/theme/app_theme.dart';
 import 'package:flood_relief_app/core/widgets/location_picker.dart';
@@ -62,15 +67,37 @@ void main() {
       expect(picker.latitude, 10.77);
       expect(picker.longitude, 106.7);
       expect(picker.source, 'gps');
-      expect(find.text('Kiểm tra vị trí GPS'), findsOneWidget);
+      expect(find.text('Kiểm tra vị trí'), findsOneWidget);
       expect(draft.values['latitude'], isNull);
       if (choice == 'adjust') {
-        await tester.enterText(find.byType(TextField).at(2), '10.78');
-        await tester.enterText(find.byType(TextField).at(3), '106.71');
+        placeSearchService = PlaceSearchService(
+          client: MockClient((req) async {
+            return http.Response(
+              jsonEncode([
+                {
+                  'display_name': 'Chợ Bến Thành, TP.HCM',
+                  'lat': '10.78',
+                  'lon': '106.71',
+                },
+              ]),
+              200,
+              headers: {'content-type': 'application/json; charset=utf-8'},
+            );
+          }),
+        );
+        final searchField = find.descendant(
+          of: find.byType(LocationPicker),
+          matching: find.byType(TextField),
+        );
+        await tester.enterText(searchField, 'Bến Thành');
+        await tester.tap(find.text('Tìm'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Chợ Bến Thành, TP.HCM'));
+        await tester.pumpAndSettle();
       }
-      final confirm = find.text(
-        choice == 'cancel' ? 'Quay lại' : 'Xác nhận vị trí',
-      );
+      final confirm = choice == 'cancel'
+          ? find.byTooltip('Đóng')
+          : find.text('Xác nhận vị trí này');
       await tester.ensureVisible(confirm);
       await tester.tap(confirm);
       await tester.pumpAndSettle();

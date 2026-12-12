@@ -2,23 +2,26 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../../../core/data/api_client.dart';
 import '../../../core/data/relief_repository.dart';
-import '../../../core/widgets/sync_status.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../core/widgets/app_button.dart';
 import '../../../core/widgets/app_header.dart';
+import '../../../core/widgets/sync_status.dart';
 
 class A04OtpVerificationScreen extends StatefulWidget {
   final String phoneNumber;
   final String userRole; // 'citizen' or 'rescue'
   final String nextAction; // 'register' or 'forgot_password'
+  final int initialResendAfterSeconds;
 
   const A04OtpVerificationScreen({
     super.key,
     required this.phoneNumber,
     this.userRole = 'citizen',
     this.nextAction = 'register',
+    this.initialResendAfterSeconds = 60,
   });
 
   @override
@@ -32,13 +35,39 @@ class _A04OtpVerificationScreenState extends State<A04OtpVerificationScreen> {
     (_) => TextEditingController(),
   );
   final List<FocusNode> _focusNodes = List.generate(6, (_) => FocusNode());
-  final int _countdown = 0;
+  final _newPasswordController = TextEditingController();
+  final _confirmPasswordController = TextEditingController();
+  late int _countdown;
   Timer? _timer;
-  final bool _isVerifying = false;
+  bool _isVerifying = false;
+  bool _isResending = false;
+  bool _obscurePassword = true;
+  String? _statusMessage;
+
+  bool get _isRecovery => widget.nextAction == 'forgot_password';
 
   @override
   void initState() {
     super.initState();
+    _startCountdown(widget.initialResendAfterSeconds);
+  }
+
+  void _startCountdown(int seconds) {
+    _timer?.cancel();
+    _countdown = seconds > 0 ? seconds : 0;
+    if (_countdown == 0) return;
+    _timer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      if (_countdown <= 1) {
+        timer.cancel();
+        setState(() => _countdown = 0);
+      } else {
+        setState(() => _countdown--);
+      }
+    });
   }
 
   @override
@@ -50,27 +79,100 @@ class _A04OtpVerificationScreenState extends State<A04OtpVerificationScreen> {
     for (var f in _focusNodes) {
       f.dispose();
     }
+    _newPasswordController.dispose();
+    _confirmPasswordController.dispose();
     super.dispose();
   }
 
-  Future<void> _verifyOtp() async {
+  Future<void> _resendOtp() async {
+    if (_isResending || _countdown > 0) return;
+    setState(() {
+      _isResending = true;
+      _statusMessage = null;
+    });
     try {
-      await reliefRepository.api.json(
-        'POST',
-        '/auth/verify',
-        body: {
-          'phone': widget.phoneNumber,
-          'otp': _otpControllers.map((c) => c.text).join(),
-        },
+      final res = await reliefRepository.resendOtp(
+        widget.phoneNumber,
+        _isRecovery ? 'reset_password' : 'register',
       );
-      if (mounted) {
-        showFailure(
-          context,
-          'Hiện chưa thể xác minh số điện thoại. Tài khoản chưa được tạo.',
-        );
-      }
+      if (!mounted) return;
+      final wait = (res['resendAfterSeconds'] as num?)?.toInt() ?? 60;
+      _startCountdown(wait);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Đã gửi lại mã OTP mới.'),
+          backgroundColor: AppColors.primary,
+        ),
+      );
+    } on ApiFailure catch (error) {
+      if (!mounted) return;
+      setState(() => _statusMessage = error.message);
+      showFailure(context, error.message);
     } catch (error) {
       if (mounted) showFailure(context, error);
+    } finally {
+      if (mounted) setState(() => _isResending = false);
+    }
+  }
+
+  Future<void> _verifyOtp() async {
+    final otp = _otpControllers.map((c) => c.text.trim()).join();
+    if (!RegExp(r'^\d{6}$').hasMatch(otp)) {
+      showFailure(context, 'Vui lòng nhập đủ 6 chữ số mã OTP.');
+      return;
+    }
+
+    if (_isRecovery) {
+      final newPass = _newPasswordController.text;
+      final confirm = _confirmPasswordController.text;
+      if (newPass.length < 8) {
+        showFailure(context, 'Mật khẩu mới phải có ít nhất 8 ký tự.');
+        return;
+      }
+      if (newPass != confirm) {
+        showFailure(context, 'Mật khẩu xác nhận không khớp.');
+        return;
+      }
+    }
+
+    setState(() {
+      _isVerifying = true;
+      _statusMessage = null;
+    });
+    try {
+      if (_isRecovery) {
+        await reliefRepository.confirmPasswordRecovery(
+          widget.phoneNumber,
+          otp,
+          _newPasswordController.text,
+        );
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Đã đặt lại mật khẩu thành công. Vui lòng đăng nhập.'),
+            backgroundColor: AppColors.primary,
+          ),
+        );
+        Navigator.of(context).pop(true);
+      } else {
+        await reliefRepository.verifyOtp(widget.phoneNumber, otp);
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Xác minh số điện thoại thành công. Vui lòng đăng nhập.'),
+            backgroundColor: AppColors.primary,
+          ),
+        );
+        Navigator.of(context).pop(true);
+      }
+    } on ApiFailure catch (error) {
+      if (!mounted) return;
+      setState(() => _statusMessage = error.message);
+      showFailure(context, error.message);
+    } catch (error) {
+      if (mounted) showFailure(context, error);
+    } finally {
+      if (mounted) setState(() => _isVerifying = false);
     }
   }
 
@@ -79,9 +181,9 @@ class _A04OtpVerificationScreenState extends State<A04OtpVerificationScreen> {
     return Scaffold(
       backgroundColor: AppColors.canvas,
       appBar: AppHeader(
-        title: 'Xác minh số điện thoại',
+        title: _isRecovery ? 'Đặt lại mật khẩu' : 'Xác minh số điện thoại',
         showBackButton: true,
-        onBack: () => Navigator.of(context).pop(),
+        onBack: () => Navigator.of(context).pop(false),
       ),
       body: Center(
         child: ConstrainedBox(
@@ -111,7 +213,7 @@ class _A04OtpVerificationScreenState extends State<A04OtpVerificationScreen> {
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  'Hiện chưa gửi được mã xác minh qua SMS đến số:',
+                  'Nhập mã OTP gồm 6 chữ số đã gửi tới số:',
                   textAlign: TextAlign.center,
                   style: AppTypography.secondary,
                 ),
@@ -158,7 +260,73 @@ class _A04OtpVerificationScreenState extends State<A04OtpVerificationScreen> {
                     );
                   }),
                 ),
-                const SizedBox(height: 24),
+                if (_statusMessage != null) ...[
+                  const SizedBox(height: 16),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: AppColors.dangerContainer,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: AppColors.danger),
+                    ),
+                    child: Text(
+                      _statusMessage!,
+                      style: AppTypography.secondary.copyWith(
+                        color: AppColors.danger,
+                      ),
+                    ),
+                  ),
+                ],
+                if (_isRecovery) ...[
+                  const SizedBox(height: 20),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      'Mật khẩu mới',
+                      style: AppTypography.secondaryMedium,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  TextField(
+                    controller: _newPasswordController,
+                    obscureText: _obscurePassword,
+                    style: AppTypography.body,
+                    decoration: InputDecoration(
+                      hintText: 'Tối thiểu 8 ký tự',
+                      prefixIcon: const Icon(Icons.lock_outline),
+                      suffixIcon: IconButton(
+                        icon: Icon(
+                          _obscurePassword
+                              ? Icons.visibility_off
+                              : Icons.visibility,
+                        ),
+                        onPressed: () => setState(
+                          () => _obscurePassword = !_obscurePassword,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      'Xác nhận mật khẩu mới',
+                      style: AppTypography.secondaryMedium,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  TextField(
+                    controller: _confirmPasswordController,
+                    obscureText: _obscurePassword,
+                    style: AppTypography.body,
+                    decoration: const InputDecoration(
+                      hintText: 'Nhập lại mật khẩu mới',
+                      prefixIcon: Icon(Icons.lock_outline),
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 20),
 
                 // Resend Countdown
                 if (_countdown > 0)
@@ -170,18 +338,15 @@ class _A04OtpVerificationScreenState extends State<A04OtpVerificationScreen> {
                   )
                 else
                   TextButton.icon(
-                    onPressed: () => showFailure(
-                      context,
-                      'Hiện chưa gửi được mã xác minh. Hãy thử lại sau.',
-                    ),
+                    onPressed: _isResending ? null : _resendOtp,
                     icon: const Icon(Icons.refresh, size: 18),
-                    label: const Text('Gửi lại mã'),
+                    label: Text(_isResending ? 'Đang gửi...' : 'Gửi lại mã'),
                   ),
-                const SizedBox(height: 24),
+                const SizedBox(height: 20),
 
                 // Verify Button
                 AppButton(
-                  text: 'Xác nhận',
+                  text: _isRecovery ? 'Đặt lại mật khẩu' : 'Xác nhận',
                   isLoading: _isVerifying,
                   onPressed: _verifyOtp,
                 ),

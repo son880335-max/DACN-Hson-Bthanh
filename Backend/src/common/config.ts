@@ -22,11 +22,47 @@ const envSchema = z.object({
   OPERATION_RETENTION_DAYS: z.coerce.number().int().positive().default(30),
   DB_ALLOW_INSECURE: booleanFlag(false),
   TRUST_PROXY: booleanFlag(false),
+  DEMO_AUTO_VERIFY: booleanFlag(false),
+  OTP_SENDER_MODE: z.enum(['none', 'console', 'sms_gateway']).default('none'),
+  SMS_GATEWAY_API_URL: z.string().trim().default('https://api.sms-gate.app/3rdparty/v1/messages'),
+  SMS_GATEWAY_USERNAME: z.string().trim().default(''),
+  SMS_GATEWAY_PASSWORD: z.string().default(''),
+  SMS_GATEWAY_SIM_NUMBER: z.preprocess(
+    v => (v === '' || v === undefined || v === null ? undefined : v),
+    z.coerce.number().int().min(1).max(2).optional()
+  ),
+  SMS_GATEWAY_SEND_REPLIES: booleanFlag(false),
+  FIREBASE_SERVICE_ACCOUNT_PATH: z.string().trim().default(''),
+  FIREBASE_SERVICE_ACCOUNT_JSON: z.string().trim().default(''),
+  MAP_PACK_BASE_URL: z.string().trim().default(''),
+  SMS_WEBHOOK_MODE: z.enum(['none', 'simulator', 'webhook']).default('none'),
+  SMS_WEBHOOK_SECRET: z.string().default(''),
+  SMS_GATEWAY_PHONE: z.string().trim().default(''),
 });
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
   const value = envSchema.parse(env);
   if (value.NODE_ENV === 'production') {
+    if (value.DEMO_AUTO_VERIFY) {
+      throw new Error('DEMO_AUTO_VERIFY is not allowed in production');
+    }
+    if (value.OTP_SENDER_MODE === 'console') {
+      throw new Error('OTP_SENDER_MODE=console is not allowed in production');
+    }
+    if (value.OTP_SENDER_MODE === 'sms_gateway') {
+      if (!value.SMS_GATEWAY_API_URL || !value.SMS_GATEWAY_USERNAME || !value.SMS_GATEWAY_PASSWORD) {
+        throw new Error('SMS_GATEWAY_API_URL, SMS_GATEWAY_USERNAME and SMS_GATEWAY_PASSWORD are required when OTP_SENDER_MODE=sms_gateway');
+      }
+      if (!value.SMS_GATEWAY_API_URL.startsWith('https://')) {
+        throw new Error('SMS_GATEWAY_API_URL must use HTTPS in production');
+      }
+    }
+    if (value.SMS_WEBHOOK_MODE === 'simulator') {
+      throw new Error('SMS_WEBHOOK_MODE=simulator is not allowed in production');
+    }
+    if (value.SMS_WEBHOOK_MODE === 'webhook' && value.SMS_WEBHOOK_SECRET.length < 16) {
+      throw new Error('SMS_WEBHOOK_SECRET (min 16 chars) is required when SMS_WEBHOOK_MODE=webhook in production');
+    }
     if (value.CORS_ORIGINS.split(',').includes('*')) {
       throw new Error('Wildcard CORS is not allowed in production');
     }

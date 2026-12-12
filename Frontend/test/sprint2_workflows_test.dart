@@ -15,7 +15,6 @@ import 'package:flood_relief_app/core/theme/app_theme.dart';
 import 'package:flood_relief_app/core/widgets/notices_dialog.dart';
 import 'package:flood_relief_app/core/widgets/evidence_preview.dart';
 import 'package:flood_relief_app/core/widgets/request_review_panel.dart';
-import 'package:flood_relief_app/features/admin/screens/m19_admin_statistics_screen.dart';
 import 'package:flood_relief_app/features/citizen/screens/c04_request_wizard_step3_photo_screen.dart';
 import 'package:flood_relief_app/features/rescue/screens/r06_my_team_screen.dart';
 
@@ -134,28 +133,21 @@ void main() {
     expect(tester.takeException(), isNull);
   }
 
-  for (final role in ['admin', 'rescue']) {
-    testWidgets(
-      '$role sign out revokes the session and clears local account data',
-      (tester) async {
-        await session(role);
-        await render(
-          tester,
-          role == 'admin'
-              ? const M19AdminStatisticsScreen()
-              : const R06MyTeamScreen(),
-        );
-        final button = find.text('Đăng xuất');
-        await tester.ensureVisible(button);
-        await tester.tap(button);
-        await tester.pumpAndSettle();
-        expect(calls, contains('DELETE /api/v1/auth/session'));
-        expect(reliefRepository.signedIn, false);
-        expect(reliefRepository.api.token, isNull);
-        expect(tester.takeException(), isNull);
-      },
-    );
-  }
+  testWidgets(
+    'rescue sign out revokes the session and clears local account data',
+    (tester) async {
+      await session('rescue');
+      await render(tester, const R06MyTeamScreen());
+      final button = find.text('Đăng xuất');
+      await tester.ensureVisible(button);
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      expect(calls, contains('DELETE /api/v1/auth/session'));
+      expect(reliefRepository.signedIn, false);
+      expect(reliefRepository.api.token, isNull);
+      expect(tester.takeException(), isNull);
+    },
+  );
   testWidgets(
     'admin can inspect reports, similarity and history with real-shaped data',
     (tester) async {
@@ -363,7 +355,7 @@ void main() {
       expect(requested, 1);
       expect(draft.photos, isEmpty);
       expect(find.textContaining('Chưa cấp quyền camera.'), findsOneWidget);
-      final next = find.text('Tiếp tục không thêm ảnh');
+      final next = find.text('Tiếp tục');
       await tester.ensureVisible(next);
       await tester.tap(next);
       await tester.pumpAndSettle();

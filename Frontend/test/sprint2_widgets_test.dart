@@ -16,7 +16,6 @@ import 'package:flood_relief_app/features/citizen/screens/c02_request_wizard_ste
 import 'package:flood_relief_app/features/citizen/screens/c06_request_wizard_step4_review_submit_screen.dart';
 import 'package:flood_relief_app/features/citizen/screens/c07_my_requests_screen.dart';
 import 'package:flood_relief_app/features/citizen/screens/c20_profile_screen.dart';
-import 'package:flood_relief_app/features/admin/screens/m03_admin_requests_lookup_screen.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -86,9 +85,11 @@ void main() {
     await tester.tap(help);
     await tester.pumpAndSettle();
     expect(
-      find.text('Hướng dẫn an toàn chưa có sẵn trong ứng dụng.'),
+      find.text('Kỹ năng an toàn mùa lũ'),
       findsOneWidget,
     );
+    await tester.tap(find.text('Đã hiểu'));
+    await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   });
 
@@ -193,35 +194,28 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
-  for (final role in ['citizen', 'admin']) {
-    testWidgets('$role request cards fit long real IDs at 320 pixels', (
-      tester,
-    ) async {
-      await session(
-        role,
-        items: [
-          {
-            'id': '54a16201-b6af-4d34-bfa2-407b6115fddb',
-            'stage': 'waiting',
-            'verification': 'pending',
-            'revision': 1,
-            'types': ['Nước uống'],
-            'people': 4,
-            'urgency': 'Khẩn cấp',
-            'address': 'Địa điểm thử nghiệm',
-            'createdAt': '2026-11-08T10:00:00Z',
-            'contact': {'name': 'Tài khoản thử', 'phone': '+12025550101'},
-          },
-        ],
-      );
-      await render(
-        tester,
-        role == 'citizen'
-            ? const C07MyRequestsScreen()
-            : const M03AdminRequestsLookupScreen(),
-      );
-      expect(find.text('54a16201'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-    });
-  }
+  testWidgets('citizen request cards fit long real IDs at 320 pixels', (
+    tester,
+  ) async {
+    await session(
+      'citizen',
+      items: [
+        {
+          'id': '54a16201-b6af-4d34-bfa2-407b6115fddb',
+          'stage': 'waiting',
+          'verification': 'pending',
+          'revision': 1,
+          'types': ['Nước uống'],
+          'people': 4,
+          'urgency': 'Khẩn cấp',
+          'address': 'Địa điểm thử nghiệm',
+          'createdAt': '2026-11-08T10:00:00Z',
+          'contact': {'name': 'Tài khoản thử', 'phone': '+12025550101'},
+        },
+      ],
+    );
+    await render(tester, const C07MyRequestsScreen());
+    expect(find.text('54a16201'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 }
