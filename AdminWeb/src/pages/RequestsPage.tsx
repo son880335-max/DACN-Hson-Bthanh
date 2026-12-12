@@ -172,7 +172,6 @@ export function RequestsPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-slate-900">Yêu cầu cứu trợ & Xác minh</h1>
-          <p className="text-sm text-slate-500">Hiển thị tối đa 50 yêu cầu mỗi trang, bấm từng dòng để kiểm tra ảnh, lịch sử và xác minh.</p>
         </div>
         <button
           type="button"

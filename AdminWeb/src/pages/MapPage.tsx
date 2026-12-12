@@ -505,9 +505,6 @@ export function MapPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-slate-900">Bản đồ Điều phối & Điểm nguy hiểm</h1>
-          <p className="text-sm text-slate-500">
-            Vùng ngập nổi màu trực tiếp trên bản đồ; bấm <strong>Ghim điểm ngập</strong> để chạm chọn tọa độ không cần nhập tay.
-          </p>
         </div>
         <div className="flex gap-2">
           <button

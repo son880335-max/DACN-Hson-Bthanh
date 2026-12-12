@@ -212,9 +212,6 @@ export function AccountsPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-slate-900">Quản lý & Cấp tài khoản</h1>
-          <p className="text-sm text-slate-500">
-            Cấp mới tài khoản Quản trị viên, Đội cứu hộ hoặc Người dân; phân quyền và khóa/mở khóa tài khoản (50 mục/trang).
-          </p>
         </div>
         <div className="flex gap-2">
           <button
