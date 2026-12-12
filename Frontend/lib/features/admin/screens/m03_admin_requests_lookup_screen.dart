@@ -11,6 +11,7 @@ import '../../../core/widgets/sync_status.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../core/widgets/app_header.dart';
+import '../../../core/widgets/pagination_bar.dart';
 import '../../../core/widgets/status_chip.dart';
 
 class M03AdminRequestsLookupScreen extends StatefulWidget {
@@ -25,6 +26,8 @@ class _M03AdminRequestsLookupScreenState
     extends State<M03AdminRequestsLookupScreen> {
   final _searchController = TextEditingController();
   int _selectedFilter = 0; // 0: Tất cả, 1: Khẩn cấp, 2: Đang chờ, 3: Đã xử lý
+  int _currentPage = 1;
+  bool _loadingMore = false;
 
   List<Json> get _allRequests =>
       reliefRepository.items.map(requestCard).toList();
@@ -58,6 +61,21 @@ class _M03AdminRequestsLookupScreenState
     if (mounted) await reliefRepository.refresh();
   }
 
+  Future<void> _goNextPage(int safePage, int totalLoaded) async {
+    if (safePage * kAppPageSize < totalLoaded) {
+      setState(() => _currentPage = safePage + 1);
+      return;
+    }
+    if (_loadingMore || reliefRepository.nextCursor == null) return;
+    setState(() => _loadingMore = true);
+    try {
+      await reliefRepository.refresh(more: true);
+      if (mounted) setState(() => _currentPage = safePage + 1);
+    } finally {
+      if (mounted) setState(() => _loadingMore = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final query = _searchController.text.toLowerCase().trim();
@@ -75,6 +93,13 @@ class _M03AdminRequestsLookupScreenState
       if (_selectedFilter == 3) return req['status'] == RequestStatus.completed;
       return true;
     }).toList();
+    final safePage = clampPage(_currentPage, filtered.length);
+    final pageItems = paginateSlice(filtered, safePage);
+    final hasNext = hasNextPagedItem(
+      safePage,
+      filtered.length,
+      hasRemoteMore: reliefRepository.nextCursor != null,
+    );
 
     return Scaffold(
       backgroundColor: AppColors.canvas,
@@ -83,7 +108,10 @@ class _M03AdminRequestsLookupScreenState
         actions: [
           IconButton(
             tooltip: 'Tải lại danh sách',
-            onPressed: () => reliefRepository.refresh(),
+            onPressed: () {
+              setState(() => _currentPage = 1);
+              reliefRepository.refresh();
+            },
             icon: const Icon(Icons.refresh),
           ),
         ],
@@ -100,7 +128,7 @@ class _M03AdminRequestsLookupScreenState
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
               child: TextField(
                 controller: _searchController,
-                onChanged: (_) => setState(() {}),
+                onChanged: (_) => setState(() => _currentPage = 1),
                 style: AppTypography.body,
                 decoration: InputDecoration(
                   hintText: 'Tìm mã yêu cầu, số điện thoại, tên, địa chỉ',
@@ -163,10 +191,23 @@ class _M03AdminRequestsLookupScreenState
                     )
                   : ListView.separated(
                       padding: const EdgeInsets.all(16),
-                      itemCount: filtered.length,
+                      itemCount:
+                          pageItems.length + ((safePage > 1 || hasNext) ? 1 : 0),
                       separatorBuilder: (_, __) => const SizedBox(height: 12),
                       itemBuilder: (context, index) {
-                        final req = filtered[index];
+                        if (index >= pageItems.length) {
+                          return PaginationBar(
+                            currentPage: safePage,
+                            currentCount: pageItems.length,
+                            hasPrevious: safePage > 1,
+                            hasNext: hasNext,
+                            loading: _loadingMore,
+                            onPrevious: () =>
+                                setState(() => _currentPage = safePage - 1),
+                            onNext: () => _goNextPage(safePage, filtered.length),
+                          );
+                        }
+                        final req = pageItems[index];
                         return Container(
                           padding: const EdgeInsets.all(16),
                           decoration: BoxDecoration(
@@ -328,7 +369,10 @@ class _M03AdminRequestsLookupScreenState
   Widget _buildFilterChip(int index, String label) {
     final isSelected = _selectedFilter == index;
     return InkWell(
-      onTap: () => setState(() => _selectedFilter = index),
+      onTap: () => setState(() {
+        _selectedFilter = index;
+        _currentPage = 1;
+      }),
       borderRadius: BorderRadius.circular(16),
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),

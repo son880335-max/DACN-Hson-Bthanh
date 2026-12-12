@@ -11,6 +11,7 @@ import '../../../core/theme/app_typography.dart';
 import '../../../core/widgets/app_button.dart';
 import '../../../core/widgets/app_header.dart';
 import '../../../core/widgets/auth_guard.dart';
+import '../../../core/widgets/pagination_bar.dart';
 import '../../../core/widgets/status_chip.dart';
 import '../../auth/screens/a02_citizen_login_screen.dart';
 import '../../auth/screens/a03_citizen_register_screen.dart';
@@ -25,7 +26,10 @@ class C07MyRequestsScreen extends StatefulWidget {
 }
 
 class _C07MyRequestsScreenState extends State<C07MyRequestsScreen> {
+  final _scrollCtrl = ScrollController();
   int _selectedFilter = 0; // 0: Tất cả, 1: Đang chờ/xử lý, 2: Đã hoàn thành
+  int _currentPage = 1;
+  bool _loadingMore = false;
 
   List<Json> get _allRequests =>
       reliefRepository.items.map(requestCard).toList();
@@ -45,7 +49,33 @@ class _C07MyRequestsScreenState extends State<C07MyRequestsScreen> {
   @override
   void dispose() {
     reliefRepository.removeListener(_changed);
+    _scrollCtrl.dispose();
     super.dispose();
+  }
+
+  void _scrollToTop() {
+    if (_scrollCtrl.hasClients) {
+      _scrollCtrl.jumpTo(0);
+    }
+  }
+
+  Future<void> _goNextPage(int currentSafePage, int totalLoaded) async {
+    if (currentSafePage * kAppPageSize < totalLoaded) {
+      setState(() => _currentPage = currentSafePage + 1);
+      _scrollToTop();
+      return;
+    }
+    if (_loadingMore || reliefRepository.nextCursor == null) return;
+    setState(() => _loadingMore = true);
+    try {
+      await reliefRepository.refresh(more: true);
+      if (mounted) {
+        setState(() => _currentPage = currentSafePage + 1);
+        _scrollToTop();
+      }
+    } finally {
+      if (mounted) setState(() => _loadingMore = false);
+    }
   }
 
   @override
@@ -59,6 +89,13 @@ class _C07MyRequestsScreenState extends State<C07MyRequestsScreen> {
       }
       return true;
     }).toList();
+    final safePage = clampPage(_currentPage, filtered.length);
+    final pageItems = paginateSlice(filtered, safePage);
+    final hasNext = hasNextPagedItem(
+      safePage,
+      filtered.length,
+      hasRemoteMore: reliefRepository.nextCursor != null,
+    );
 
     return Scaffold(
       backgroundColor: AppColors.canvas,
@@ -227,23 +264,37 @@ class _C07MyRequestsScreenState extends State<C07MyRequestsScreen> {
                       ),
                     )
                   : ListView.separated(
+                      controller: _scrollCtrl,
                       padding: const EdgeInsets.all(16),
-                      itemCount: filtered.length,
+                      itemCount: pageItems.length +
+                          ((safePage > 1 || hasNext) ? 1 : 0),
                       separatorBuilder: (_, __) => const SizedBox(height: 12),
                       itemBuilder: (context, index) {
-                        final item = filtered[index];
+                        if (index >= pageItems.length) {
+                          return PaginationBar(
+                            currentPage: safePage,
+                            currentCount: pageItems.length,
+                            hasPrevious: safePage > 1,
+                            hasNext: hasNext,
+                            loading: _loadingMore,
+                            onPrevious: () {
+                              setState(() => _currentPage = safePage - 1);
+                              _scrollToTop();
+                            },
+                            onNext: () => _goNextPage(safePage, filtered.length),
+                          );
+                        }
+                        final item = pageItems[index];
                         return _buildRequestCard(item);
                       },
                     ),
             ),
 
-            if (reliefRepository.nextCursor != null)
-              TextButton(
-                onPressed: () => reliefRepository.refresh(more: true),
-                child: const Text('Xem thêm'),
-              ),
             TextButton(
-              onPressed: () => reliefRepository.refresh(),
+              onPressed: () {
+                setState(() => _currentPage = 1);
+                reliefRepository.refresh();
+              },
               child: const Text('Tải lại danh sách'),
             ),
           ],
@@ -255,7 +306,10 @@ class _C07MyRequestsScreenState extends State<C07MyRequestsScreen> {
   Widget _buildFilterTab(int index, String label) {
     final isSelected = _selectedFilter == index;
     return InkWell(
-      onTap: () => setState(() => _selectedFilter = index),
+      onTap: () => setState(() {
+        _selectedFilter = index;
+        _currentPage = 1;
+      }),
       borderRadius: BorderRadius.circular(20),
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),

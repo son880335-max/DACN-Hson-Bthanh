@@ -8,6 +8,7 @@ import { validatePassword } from '../auth/common-passwords.js';
 import { AppConfig } from '../common/config.js';
 import { Database } from '../common/database.js';
 import { ApiError } from '../common/errors.js';
+import { DEFAULT_PAGE_SIZE, normalizePageLimit } from '../common/pagination.js';
 import { vietnamProvinces } from '../common/vietnam-regions.js';
 import { MAX_TEAM_DOCUMENT_BYTES, ObjectStorage } from '../evidence/storage.js';
 
@@ -411,25 +412,74 @@ export class TeamsService {
     };
   }
 
-  async listTeams(actor: Actor, status?: string) {
+  async listTeams(
+    actor: Actor,
+    status?: string,
+    opts?: { search?: string; province?: string; before?: string; limit?: unknown }
+  ) {
     requireAdmin(actor, 'requests:read');
     const filter = status ? z.enum(['pending', 'approved', 'rejected', 'suspended']).parse(status) : null;
-    const result = await this.db.pool.query(
-      `SELECT t.*, a.phone_verified_at, a.locked_at,
-         (SELECT count(*)::int FROM team_documents d WHERE d.team_id = t.account_id) AS document_count
-       FROM rescue_teams t
-       JOIN accounts a ON a.id = t.account_id
-       WHERE ($1::text IS NULL OR t.status = $1)
-       ORDER BY CASE t.status WHEN 'pending' THEN 0 WHEN 'rejected' THEN 1 WHEN 'approved' THEN 2 ELSE 3 END, t.created_at DESC`,
-      [filter]
-    );
+    const cleanSearch = opts?.search?.trim() || null;
+    const cleanProvince = opts?.province?.trim() || null;
+    const cursor = opts?.before?.trim() ? z.string().uuid().parse(opts.before.trim()) : null;
+    const pageSize = normalizePageLimit(opts?.limit, DEFAULT_PAGE_SIZE, 50);
+
+    const [countRes, result] = await Promise.all([
+      this.db.pool.query(
+        `SELECT COUNT(*)::int AS total
+         FROM rescue_teams t
+         JOIN accounts a ON a.id = t.account_id
+         WHERE ($1::text IS NULL OR t.status = $1)
+           AND ($2::text IS NULL OR t.province = $2)
+           AND ($3::text IS NULL OR strpos(lower(t.team_name), lower($3)) > 0
+                OR strpos(lower(t.leader_name), lower($3)) > 0
+                OR strpos(t.contact_phone, $3) > 0)`,
+        [filter, cleanProvince, cleanSearch]
+      ),
+      this.db.pool.query(
+        `WITH cur AS (
+           SELECT
+             CASE status WHEN 'pending' THEN 0 WHEN 'rejected' THEN 1 WHEN 'approved' THEN 2 ELSE 3 END AS r,
+             created_at,
+             account_id
+           FROM rescue_teams
+           WHERE account_id = $4::uuid
+         )
+         SELECT t.*, a.phone_verified_at, a.locked_at,
+           (SELECT count(*)::int FROM team_documents d WHERE d.team_id = t.account_id) AS document_count
+         FROM rescue_teams t
+         JOIN accounts a ON a.id = t.account_id
+         WHERE ($1::text IS NULL OR t.status = $1)
+           AND ($2::text IS NULL OR t.province = $2)
+           AND ($3::text IS NULL OR strpos(lower(t.team_name), lower($3)) > 0
+                OR strpos(lower(t.leader_name), lower($3)) > 0
+                OR strpos(t.contact_phone, $3) > 0)
+           AND ($4::uuid IS NULL OR EXISTS (
+             SELECT 1 FROM cur WHERE
+               (CASE t.status WHEN 'pending' THEN 0 WHEN 'rejected' THEN 1 WHEN 'approved' THEN 2 ELSE 3 END) > cur.r
+               OR (
+                 (CASE t.status WHEN 'pending' THEN 0 WHEN 'rejected' THEN 1 WHEN 'approved' THEN 2 ELSE 3 END) = cur.r
+                 AND (t.created_at, t.account_id) < (cur.created_at, cur.account_id)
+               )
+           ))
+         ORDER BY CASE t.status WHEN 'pending' THEN 0 WHEN 'rejected' THEN 1 WHEN 'approved' THEN 2 ELSE 3 END ASC,
+                  t.created_at DESC,
+                  t.account_id DESC
+         LIMIT $5`,
+        [filter, cleanProvince, cleanSearch, cursor, pageSize + 1]
+      ),
+    ]);
+
+    const rows = result.rows.slice(0, pageSize);
     return {
-      items: result.rows.map(r => ({
+      items: rows.map(r => ({
         ...this.formatTeam(r, [], true),
         documentCount: r.document_count,
         phoneVerified: !!r.phone_verified_at,
         locked: !!r.locked_at,
       })),
+      nextCursor: result.rows.length > pageSize ? String(rows.at(-1).account_id) : null,
+      total: Number(countRes.rows[0]?.total ?? rows.length),
     };
   }
 
@@ -477,20 +527,36 @@ export class TeamsService {
     return this.formatTeam(updated, docs);
   }
 
-  async listAccounts(actor: Actor, search?: string, role?: string) {
+  async listAccounts(actor: Actor, search?: string, role?: string, before?: string, limit?: unknown) {
     requireAdmin(actor, 'requests:read');
     const cleanRole = role ? z.enum(['citizen', 'rescue', 'admin']).parse(role) : null;
     const cleanSearch = search?.trim() || null;
-    const result = await this.db.pool.query(
-      `SELECT id, phone, display_name, role, permissions, phone_verified_at, locked_at, team_approved, created_at
-       FROM accounts
-       WHERE ($1::text IS NULL OR role=$1)
-         AND ($2::text IS NULL OR strpos(lower(display_name), lower($2)) > 0 OR strpos(phone, $2) > 0)
-       ORDER BY created_at DESC LIMIT 50`,
-      [cleanRole, cleanSearch]
-    );
+    const cursor = before?.trim() ? z.string().uuid().parse(before.trim()) : null;
+    const pageSize = normalizePageLimit(limit, DEFAULT_PAGE_SIZE, 50);
+
+    const [countRes, result] = await Promise.all([
+      this.db.pool.query(
+        `SELECT COUNT(*)::int AS total
+         FROM accounts
+         WHERE ($1::text IS NULL OR role=$1)
+           AND ($2::text IS NULL OR strpos(lower(display_name), lower($2)) > 0 OR strpos(phone, $2) > 0)`,
+        [cleanRole, cleanSearch]
+      ),
+      this.db.pool.query(
+        `SELECT id, phone, display_name, role, permissions, phone_verified_at, locked_at, team_approved, created_at
+         FROM accounts
+         WHERE ($1::text IS NULL OR role=$1)
+           AND ($2::text IS NULL OR strpos(lower(display_name), lower($2)) > 0 OR strpos(phone, $2) > 0)
+           AND ($3::uuid IS NULL OR (created_at, id) < (SELECT created_at, id FROM accounts WHERE id=$3))
+         ORDER BY created_at DESC, id DESC
+         LIMIT $4`,
+        [cleanRole, cleanSearch, cursor, pageSize + 1]
+      ),
+    ]);
+
+    const rows = result.rows.slice(0, pageSize);
     return {
-      items: result.rows.map(r => ({
+      items: rows.map(r => ({
         id: r.id,
         phone: r.phone,
         displayName: r.display_name,
@@ -502,6 +568,8 @@ export class TeamsService {
         teamApproved: !!r.team_approved,
         createdAt: new Date(r.created_at).toISOString(),
       })),
+      nextCursor: result.rows.length > pageSize ? String(rows.at(-1).id) : null,
+      total: Number(countRes.rows[0]?.total ?? rows.length),
     };
   }
 

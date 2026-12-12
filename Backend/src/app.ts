@@ -139,9 +139,15 @@ class ApiController {
     const actor = await this.service.auth.authenticate(token);
     return this.service.map.waitingTasksOnMap(actor);
   }
-  @Get('map/hazards') async listHazards(@Headers('authorization') token: string, @Query('includeInactive') includeInactive?: string) {
+  @Get('map/hazards') async listHazards(
+    @Headers('authorization') token: string,
+    @Query('includeInactive') includeInactive?: string,
+    @Query('province') province?: string,
+    @Query('before') before?: string,
+    @Query('limit') limit?: string,
+  ) {
     const actor = await this.service.auth.authenticate(token, { allowUnapprovedTeam: true });
-    return this.service.map.listHazards(actor, includeInactive === '1');
+    return this.service.map.listHazards(actor, includeInactive === '1', { province, before, limit });
   }
   @Post('map/hazards') async createHazard(@Headers('authorization') token: string, @Body() body: unknown) {
     const actor = await this.service.auth.authenticate(token);
@@ -189,9 +195,14 @@ class ApiController {
     const actor = await this.service.auth.authenticate(token);
     return this.service.sms.adminUpdateSettings(actor, body);
   }
-  @Get('admin/sms/queue') async listSmsQueue(@Headers('authorization') token: string, @Query('status') status?: string) {
+  @Get('admin/sms/queue') async listSmsQueue(
+    @Headers('authorization') token: string,
+    @Query('status') status?: string,
+    @Query('before') before?: string,
+    @Query('limit') limit?: string,
+  ) {
     const actor = await this.service.auth.authenticate(token);
-    return this.service.sms.listQueue(actor, status);
+    return this.service.sms.listQueue(actor, status, before, limit);
   }
   @Post('admin/sms/queue/:id/resolve') async resolveSmsQueue(@Headers('authorization') token: string, @Param('id') id: string, @Body() body: unknown) {
     const actor = await this.service.auth.authenticate(token);
@@ -248,9 +259,16 @@ class ApiController {
     const safeName = doc.originalName.replace(/["\r\n]/g, '_');
     return response.type(doc.mimeType).header('Content-Disposition', `inline; filename="${safeName}"`).send(doc.bytes);
   }
-  @Get('admin/teams') async adminListTeams(@Headers('authorization') token: string, @Query('status') status?: string) {
+  @Get('admin/teams') async adminListTeams(
+    @Headers('authorization') token: string,
+    @Query('status') status?: string,
+    @Query('province') province?: string,
+    @Query('search') search?: string,
+    @Query('before') before?: string,
+    @Query('limit') limit?: string,
+  ) {
     const actor = await this.service.auth.authenticate(token);
-    return this.service.teams.listTeams(actor, status);
+    return this.service.teams.listTeams(actor, status, { province, search, before, limit });
   }
   @Get('admin/teams/:id') async adminGetTeam(@Headers('authorization') token: string, @Param('id') id: string) {
     const actor = await this.service.auth.authenticate(token);
@@ -260,9 +278,15 @@ class ApiController {
     const actor = await this.service.auth.authenticate(token);
     return this.service.teams.reviewTeam(actor, id, body);
   }
-  @Get('admin/accounts') async adminListAccounts(@Headers('authorization') token: string, @Query('search') search?: string, @Query('role') role?: string) {
+  @Get('admin/accounts') async adminListAccounts(
+    @Headers('authorization') token: string,
+    @Query('search') search?: string,
+    @Query('role') role?: string,
+    @Query('before') before?: string,
+    @Query('limit') limit?: string,
+  ) {
     const actor = await this.service.auth.authenticate(token);
-    return this.service.teams.listAccounts(actor, search, role);
+    return this.service.teams.listAccounts(actor, search, role, before, limit);
   }
   @Post('admin/accounts/:id/lock') async adminLockAccount(@Headers('authorization') token: string, @Param('id') id: string, @Body() body: unknown) {
     const actor = await this.service.auth.authenticate(token);
@@ -307,20 +331,26 @@ class ApiController {
     @Headers('authorization') token: string,
     @Query('action') action?: string,
     @Query('limit') limit?: string,
+    @Query('before') before?: string,
   ) {
     const actor = await this.service.auth.authenticate(token);
-    return this.service.adminAnalytics.unifiedAudit(actor, { action, limit });
+    return this.service.adminAnalytics.unifiedAudit(actor, { action, limit, before });
   }
-  @Get('admin/offline-conflicts') async adminOfflineConflicts(@Headers('authorization') token: string, @Query('status') status?: string) {
+  @Get('admin/offline-conflicts') async adminOfflineConflicts(
+    @Headers('authorization') token: string,
+    @Query('status') status?: string,
+    @Query('before') before?: string,
+    @Query('limit') limit?: string,
+  ) {
     const actor = await this.service.auth.authenticate(token);
-    return adminListOfflineConflicts(this.service.db, actor, status);
+    return adminListOfflineConflicts(this.service.db, actor, status, before, limit);
   }
   @Post('admin/offline-conflicts/:id/resolve') async adminResolveConflict(@Headers('authorization') token: string, @Param('id') id: string, @Body() body: unknown) {
     const actor = await this.service.auth.authenticate(token);
     return adminResolveOfflineConflict(this.service.db, actor, id, body);
   }
-  @Get('requests') async list(@Headers('authorization') token: string, @Query('before') before?: string) {
-    return this.service.requests.list(await this.service.auth.authenticate(token), before);
+  @Get('requests') async list(@Headers('authorization') token: string, @Query('before') before?: string, @Query('limit') limit?: string) {
+    return this.service.requests.list(await this.service.auth.authenticate(token), before, limit);
   }
   @Get('requests/:id') async get(@Headers('authorization') token: string, @Param('id') id: string, @Res({ passthrough: true }) response: any) {
     const item = await this.service.requests.get(await this.service.auth.authenticate(token), id);
@@ -354,11 +384,24 @@ class ApiController {
   @Get('requests/:id/similar') async similar(@Headers('authorization') token: string, @Param('id') id: string) {
     return this.service.requests.similar(await this.service.auth.authenticate(token), id);
   }
-  @Get('requests/:id/history') async history(@Headers('authorization') token: string,@Param('id') id: string,@Query('before') before?: string) {
-    return this.service.requests.history(await this.service.auth.authenticate(token),id,before);
+  @Get('requests/:id/history') async history(@Headers('authorization') token: string,@Param('id') id: string,@Query('before') before?: string,@Query('limit') limit?: string) {
+    return this.service.requests.history(await this.service.auth.authenticate(token),id,before,limit);
   }
-  @Get('notices') async notices(@Headers('authorization') token: string, @Query('before') before?: string, @Query('all') all?: string) {
-    return this.service.requests.notices(await this.service.auth.authenticate(token, { allowUnapprovedTeam: true }), before, all === '1');
+  @Get('requests/:id/reports') async requestReports(
+    @Headers('authorization') token: string,
+    @Param('id') id: string,
+    @Query('before') before?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.service.requests.reports(await this.service.auth.authenticate(token), id, before, limit);
+  }
+  @Get('notices') async notices(
+    @Headers('authorization') token: string,
+    @Query('before') before?: string,
+    @Query('all') all?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.service.requests.notices(await this.service.auth.authenticate(token, { allowUnapprovedTeam: true }), before, all === '1', limit);
   }
   @Put('notices/:id/read') async readNotice(@Headers('authorization') token: string, @Param('id') id: string) {
     return this.service.requests.readNotice(await this.service.auth.authenticate(token, { allowUnapprovedTeam: true }), id);

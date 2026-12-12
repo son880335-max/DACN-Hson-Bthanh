@@ -6,6 +6,7 @@ import { recordAccessAudit } from '../common/audit.js';
 import { Database } from '../common/database.js';
 import { ApiError } from '../common/errors.js';
 import { Operations } from '../common/operations.js';
+import { DEFAULT_PAGE_SIZE } from '../common/pagination.js';
 import { PushService } from '../common/push.service.js';
 import { BoundedRateMap } from '../common/rate-limit-map.js';
 import { provinceShortName, vietnamProvinceBounds, vietnamProvinces } from '../common/vietnam-regions.js';
@@ -40,6 +41,7 @@ const modes = z.enum(['mine','waiting','assigned','history','admin']);
 const allowedKm = [1, 3, 5, 10, 20, 50] as const;
 const query = z.object({
   mode:modes,before:id.optional(),search:z.string().trim().max(160).optional(),
+  limit:z.coerce.number().int().min(1).max(DEFAULT_PAGE_SIZE).optional(),
   status:z.enum(['waiting','accepted','travelling','arrived','completed','cancelled','invalid']).optional(),
   type:z.string().trim().min(1).max(60).optional(),urgency:z.string().trim().min(1).max(40).optional(),
   province:z.preprocess(v => (typeof v === 'string' && v.trim() === '' ? undefined : v), z.enum(vietnamProvinces).optional()),
@@ -101,6 +103,7 @@ export function dispatchController(db: Database, auth: AuthService, operations: 
 
       const provBounds = f.province ? vietnamProvinceBounds[f.province] : null;
       const provShort = f.province ? provinceShortName(f.province) : null;
+      const pageSize = f.limit ?? DEFAULT_PAGE_SIZE;
       const result=await db.pool.query(`
         WITH visible AS (${projection}, LATERAL (SELECT ${distance} AS km) d
          WHERE ($3::uuid IS NULL OR EXISTS (
@@ -141,13 +144,14 @@ export function dispatchController(db: Database, auth: AuthService, operations: 
           CASE visible.data->>'urgency' WHEN 'Khẩn cấp' THEN 0 WHEN 'Cao' THEN 1 ELSE 2 END ASC,
           visible.created_at DESC,
           visible.id DESC
-        LIMIT 31`,
+        LIMIT $16`,
         [
           f.mode,actor.id,f.before??null,f.type??null,f.urgency??null,f.lat??null,f.lon??null,f.km??null,f.status??null,f.search||null,
           provShort, provBounds?.minLat ?? null, provBounds?.maxLat ?? null, provBounds?.minLon ?? null, provBounds?.maxLon ?? null,
+          pageSize + 1,
         ]);
-      const rows=result.rows.slice(0,30);
-      return {items:rows.map(r=>card(r,f.mode==='waiting',f.mode==='history')),nextCursor:result.rows.length>30?rows.at(-1).id:null};
+      const rows=result.rows.slice(0,pageSize);
+      return {items:rows.map(r=>card(r,f.mode==='waiting',f.mode==='history')),nextCursor:result.rows.length>pageSize?rows.at(-1).id:null};
     }
 
     @Get('teams')

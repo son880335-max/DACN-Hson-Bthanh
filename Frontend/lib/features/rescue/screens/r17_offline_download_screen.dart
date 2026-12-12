@@ -9,6 +9,7 @@ import '../../../core/data/vietnam_regions.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../core/widgets/app_header.dart';
+import '../../../core/widgets/pagination_bar.dart';
 import '../../../core/widgets/sync_status.dart';
 import '../../../core/widgets/vietnam_map_widget.dart';
 import '../widgets/hazard_report_sheet.dart';
@@ -25,6 +26,7 @@ class R17OfflineDownloadScreen extends StatefulWidget {
 }
 
 class _R17OfflineDownloadScreenState extends State<R17OfflineDownloadScreen> {
+  final _scrollCtrl = ScrollController();
   final _searchCtrl = TextEditingController();
 
   String _registeredProvince = vietnamProvinces.first;
@@ -38,6 +40,9 @@ class _R17OfflineDownloadScreenState extends State<R17OfflineDownloadScreen> {
 
   List<DownloadedMapPack> _downloadedPacks = [];
   List<Map<String, dynamic>> _onlineRequests = [];
+  String? _requestsNextCursor;
+  int _currentPage = 1;
+  bool _loadingMoreRequests = false;
   int _remoteHazardCount = 0;
 
   @override
@@ -50,8 +55,15 @@ class _R17OfflineDownloadScreenState extends State<R17OfflineDownloadScreen> {
   @override
   void dispose() {
     reliefRepository.removeListener(_onRepoChanged);
+    _scrollCtrl.dispose();
     _searchCtrl.dispose();
     super.dispose();
+  }
+
+  void _scrollToTop() {
+    if (_scrollCtrl.hasClients) {
+      _scrollCtrl.jumpTo(0);
+    }
   }
 
   void _onRepoChanged() {
@@ -117,7 +129,9 @@ class _R17OfflineDownloadScreenState extends State<R17OfflineDownloadScreen> {
       if (!mounted) return;
       setState(() {
         _online = true;
+        _currentPage = 1;
         _onlineRequests = items;
+        _requestsNextCursor = res['nextCursor']?.toString();
         _remoteHazardCount = hazardCount;
       });
     } on ApiFailure catch (e) {
@@ -125,6 +139,8 @@ class _R17OfflineDownloadScreenState extends State<R17OfflineDownloadScreen> {
       if (e.retryable) {
         setState(() {
           _online = false;
+          _currentPage = 1;
+          _requestsNextCursor = null;
           _remoteHazardCount =
               reliefRepository.hazardsForProvince(_selectedProvince).length;
         });
@@ -135,12 +151,57 @@ class _R17OfflineDownloadScreenState extends State<R17OfflineDownloadScreen> {
       if (mounted) {
         setState(() {
           _online = false;
+          _currentPage = 1;
+          _requestsNextCursor = null;
           _remoteHazardCount =
               reliefRepository.hazardsForProvince(_selectedProvince).length;
         });
       }
     } finally {
       if (mounted) setState(() => _loadingRequests = false);
+    }
+  }
+
+  Future<void> _loadMoreRequestsPage(int safePage, int totalLoaded) async {
+    if (safePage * kAppPageSize < totalLoaded) {
+      setState(() => _currentPage = safePage + 1);
+      _scrollToTop();
+      return;
+    }
+    final cursor = _requestsNextCursor;
+    if (!_online || _loadingMoreRequests || cursor == null || cursor.isEmpty) {
+      return;
+    }
+    setState(() => _loadingMoreRequests = true);
+    try {
+      final params = <String, String>{
+        'mode': 'waiting',
+        'province': _selectedProvince,
+        'before': cursor,
+      };
+      final res = await reliefRepository.api.json(
+        'GET',
+        '/dispatch?${Uri(queryParameters: params).query}',
+      );
+      if (!mounted) return;
+      final fetched = (res['items'] as List? ?? [])
+          .map((e) => Map<String, dynamic>.from(e as Map))
+          .toList();
+      setState(() {
+        _onlineRequests = [
+          ..._onlineRequests,
+          ...fetched.where(
+            (r) => !_onlineRequests.any((x) => x['id'] == r['id']),
+          ),
+        ];
+        _requestsNextCursor = res['nextCursor']?.toString();
+        _currentPage = safePage + 1;
+      });
+      _scrollToTop();
+    } on ApiFailure catch (e) {
+      if (mounted) showFailure(context, e.message);
+    } finally {
+      if (mounted) setState(() => _loadingMoreRequests = false);
     }
   }
 
@@ -410,6 +471,7 @@ class _R17OfflineDownloadScreenState extends State<R17OfflineDownloadScreen> {
         child: RefreshIndicator(
           onRefresh: _loadAreaData,
           child: ListView(
+            controller: _scrollCtrl,
             padding: const EdgeInsets.fromLTRB(16, 14, 16, 92),
             children: [
               // 1. Tải bản đồ ngoại tuyến khu vực hoạt động
@@ -546,7 +608,10 @@ class _R17OfflineDownloadScreenState extends State<R17OfflineDownloadScreen> {
                                 ? null
                                 : (v) {
                                     if (v != null && v != _selectedProvince) {
-                                      setState(() => _selectedProvince = v);
+                                      setState(() {
+                                        _selectedProvince = v;
+                                        _currentPage = 1;
+                                      });
                                       _loadAreaData();
                                     }
                                   },
@@ -596,7 +661,10 @@ class _R17OfflineDownloadScreenState extends State<R17OfflineDownloadScreen> {
                               contentPadding: EdgeInsets.zero,
                               dense: true,
                               onTap: () {
-                                setState(() => _selectedProvince = prov);
+                                setState(() {
+                                  _selectedProvince = prov;
+                                  _currentPage = 1;
+                                });
                                 _loadAreaData();
                               },
                               title: Text(
@@ -770,7 +838,7 @@ class _R17OfflineDownloadScreenState extends State<R17OfflineDownloadScreen> {
                     prefixIcon: Icon(Icons.search, size: 20),
                     isDense: true,
                   ),
-                  onChanged: (_) => setState(() {}),
+                  onChanged: (_) => setState(() => _currentPage = 1),
                 ),
                 const SizedBox(height: 8),
                 Wrap(
@@ -779,18 +847,26 @@ class _R17OfflineDownloadScreenState extends State<R17OfflineDownloadScreen> {
                     ChoiceChip(
                       label: const Text('Tất cả'),
                       selected: _urgencyFilter == 'all',
-                      onSelected: (_) => setState(() => _urgencyFilter = 'all'),
+                      onSelected: (_) => setState(() {
+                        _urgencyFilter = 'all';
+                        _currentPage = 1;
+                      }),
                     ),
                     ChoiceChip(
                       label: const Text('SOS'),
                       selected: _urgencyFilter == 'sos',
-                      onSelected: (_) => setState(() => _urgencyFilter = 'sos'),
+                      onSelected: (_) => setState(() {
+                        _urgencyFilter = 'sos';
+                        _currentPage = 1;
+                      }),
                     ),
                     ChoiceChip(
                       label: const Text('Khẩn cấp / Cao'),
                       selected: _urgencyFilter == 'high',
-                      onSelected: (_) =>
-                          setState(() => _urgencyFilter = 'high'),
+                      onSelected: (_) => setState(() {
+                        _urgencyFilter = 'high';
+                        _currentPage = 1;
+                      }),
                     ),
                   ],
                 ),
@@ -808,7 +884,32 @@ class _R17OfflineDownloadScreenState extends State<R17OfflineDownloadScreen> {
                       style: AppTypography.secondary,
                     ),
                   ),
-                for (final item in requests) _buildAvailableRequestCard(item),
+                ...() {
+                  final safePage = clampPage(_currentPage, requests.length);
+                  final pageRequests = paginateSlice(requests, safePage);
+                  final hasNext = hasNextPagedItem(
+                    safePage,
+                    requests.length,
+                    hasRemoteMore: _online && _requestsNextCursor != null,
+                  );
+                  return [
+                    for (final item in pageRequests)
+                      _buildAvailableRequestCard(item),
+                    PaginationBar(
+                      currentPage: safePage,
+                      currentCount: pageRequests.length,
+                      hasPrevious: safePage > 1,
+                      hasNext: hasNext,
+                      loading: _loadingMoreRequests,
+                      onPrevious: () {
+                        setState(() => _currentPage = safePage - 1);
+                        _scrollToTop();
+                      },
+                      onNext: () =>
+                          _loadMoreRequestsPage(safePage, requests.length),
+                    ),
+                  ];
+                }(),
               ],
             ],
           ),

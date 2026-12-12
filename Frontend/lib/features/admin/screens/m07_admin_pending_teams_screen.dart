@@ -5,6 +5,7 @@ import '../../../core/data/relief_repository.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../core/widgets/app_header.dart';
+import '../../../core/widgets/pagination_bar.dart';
 import '../../../core/widgets/sync_status.dart';
 import 'm08_admin_team_detail_approval_screen.dart';
 
@@ -20,7 +21,11 @@ class _M07AdminPendingTeamsScreenState
     extends State<M07AdminPendingTeamsScreen> {
   String? _statusFilter = 'pending';
   List<Map<String, dynamic>> _teams = [];
+  String? _nextCursor;
+  int? _total;
+  int _currentPage = 1;
   bool _loading = true;
+  bool _loadingMore = false;
 
   @override
   void initState() {
@@ -31,15 +36,54 @@ class _M07AdminPendingTeamsScreenState
   Future<void> _load() async {
     setState(() => _loading = true);
     try {
-      final list = await reliefRepository.adminListTeams(status: _statusFilter);
+      final page = await reliefRepository.adminListTeamsPage(
+        status: _statusFilter,
+      );
       if (!mounted) return;
-      setState(() => _teams = list);
+      setState(() {
+        _teams = List<Map<String, dynamic>>.from(page['items'] as List);
+        _nextCursor = page['nextCursor']?.toString();
+        _total = page['total'] as int?;
+        _currentPage = 1;
+      });
     } on ApiFailure catch (e) {
       if (mounted) showFailure(context, e.message);
     } catch (e) {
       if (mounted) showFailure(context, e);
     } finally {
       if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _goNextPage(int safePage) async {
+    if (safePage * kAppPageSize < _teams.length) {
+      setState(() => _currentPage = safePage + 1);
+      return;
+    }
+    if (_loadingMore || _nextCursor == null) return;
+    setState(() => _loadingMore = true);
+    try {
+      final page = await reliefRepository.adminListTeamsPage(
+        status: _statusFilter,
+        before: _nextCursor,
+      );
+      if (!mounted) return;
+      final fetched = List<Map<String, dynamic>>.from(page['items'] as List);
+      setState(() {
+        _teams = [
+          ..._teams,
+          ...fetched.where(
+            (e) => !_teams.any((x) => x['accountId'] == e['accountId']),
+          ),
+        ];
+        _nextCursor = page['nextCursor']?.toString();
+        _total = (page['total'] as int?) ?? _total;
+        _currentPage = safePage + 1;
+      });
+    } on ApiFailure catch (e) {
+      if (mounted) showFailure(context, e.message);
+    } finally {
+      if (mounted) setState(() => _loadingMore = false);
     }
   }
 
@@ -124,12 +168,34 @@ class _M07AdminPendingTeamsScreenState
                         style: AppTypography.body,
                       ),
                     )
-                  : ListView.separated(
-                      padding: const EdgeInsets.all(16),
-                      itemCount: _teams.length,
-                      separatorBuilder: (_, __) => const SizedBox(height: 12),
-                      itemBuilder: (context, index) {
-                        final team = _teams[index];
+                  : () {
+                      final safePage = clampPage(_currentPage, _teams.length);
+                      final pageTeams = paginateSlice(_teams, safePage);
+                      final hasNext = hasNextPagedItem(
+                        safePage,
+                        _teams.length,
+                        hasRemoteMore: _nextCursor != null,
+                      );
+                      return ListView.separated(
+                        padding: const EdgeInsets.all(16),
+                        itemCount: pageTeams.length +
+                            ((safePage > 1 || hasNext) ? 1 : 0),
+                        separatorBuilder: (_, __) => const SizedBox(height: 12),
+                        itemBuilder: (context, index) {
+                          if (index >= pageTeams.length) {
+                            return PaginationBar(
+                              currentPage: safePage,
+                              currentCount: pageTeams.length,
+                              totalCount: _total,
+                              hasPrevious: safePage > 1,
+                              hasNext: hasNext,
+                              loading: _loadingMore,
+                              onPrevious: () =>
+                                  setState(() => _currentPage = safePage - 1),
+                              onNext: () => _goNextPage(safePage),
+                            );
+                          }
+                          final team = pageTeams[index];
                         final status = (team['status'] ?? 'pending').toString();
                         final communes = (team['communes'] as List? ?? [])
                             .join(', ');
@@ -188,12 +254,13 @@ class _M07AdminPendingTeamsScreenState
                                   '${team['memberCount'] ?? 1} thành viên • ${team['documentCount'] ?? 0} tệp minh chứng',
                                   style: AppTypography.secondary,
                                 ),
-                              ],
+                                ],
+                              ),
                             ),
-                          ),
-                        );
-                      },
-                    ),
+                          );
+                        },
+                      );
+                    }(),
             ),
           ],
         ),

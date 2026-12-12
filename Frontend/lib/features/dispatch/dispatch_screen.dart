@@ -16,6 +16,7 @@ import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_typography.dart';
 import '../../core/widgets/evidence_preview.dart';
 import '../../core/widgets/notices_dialog.dart';
+import '../../core/widgets/pagination_bar.dart';
 import '../../core/widgets/permission_helper.dart';
 import '../citizen/screens/c08_request_detail_waiting_screen.dart';
 import '../citizen/screens/c10_track_rescue_screen.dart';
@@ -41,6 +42,7 @@ class DispatchScreen extends StatefulWidget {
 }
 
 class _DispatchScreenState extends State<DispatchScreen> {
+  final _scrollCtrl = ScrollController();
   final search = TextEditingController();
   final items = <Json>[];
   late final String _currentMode = widget.mode;
@@ -50,6 +52,7 @@ class _DispatchScreenState extends State<DispatchScreen> {
   double? radius;
   bool loading = false, locating = false, _offlineFallback = false, _syncingOutbox = false;
   int generation = 0;
+  int currentPage = 1;
   Timer? timer;
 
   bool get waiting => _currentMode == 'waiting';
@@ -66,7 +69,8 @@ class _DispatchScreenState extends State<DispatchScreen> {
     unawaited(load());
     timer = Timer.periodic(const Duration(seconds: 15), (_) {
       if (!loading &&
-          items.length <= 30 &&
+          currentPage == 1 &&
+          items.length <= kAppPageSize &&
           mounted &&
           (ModalRoute.of(context)?.isCurrent ?? false)) {
         unawaited(load(quiet: true));
@@ -97,8 +101,15 @@ class _DispatchScreenState extends State<DispatchScreen> {
   void dispose() {
     reliefRepository.removeListener(_onRepoChanged);
     timer?.cancel();
+    _scrollCtrl.dispose();
     search.dispose();
     super.dispose();
+  }
+
+  void _scrollToTop() {
+    if (_scrollCtrl.hasClients) {
+      _scrollCtrl.jumpTo(0);
+    }
   }
 
   Future<void> load({bool more = false, bool quiet = false}) async {
@@ -133,7 +144,10 @@ class _DispatchScreenState extends State<DispatchScreen> {
       }
       setState(() {
         _offlineFallback = false;
-        if (!more) items.clear();
+        if (!more) {
+          items.clear();
+          currentPage = 1;
+        }
         if (isAssigned && !more) {
           final fetchedIds = fetched.map((e) => e['id'].toString()).toSet();
           final localPending = reliefRepository.rescueOfflineTasks
@@ -167,6 +181,7 @@ class _DispatchScreenState extends State<DispatchScreen> {
         if (isRetryable && isAssigned) {
           setState(() {
             _offlineFallback = true;
+            currentPage = 1;
             items
               ..clear()
               ..addAll(reliefRepository.rescueOfflineTasks);
@@ -176,6 +191,7 @@ class _DispatchScreenState extends State<DispatchScreen> {
         } else if (isRetryable && isHistory) {
           setState(() {
             _offlineFallback = true;
+            currentPage = 1;
             items
               ..clear()
               ..addAll(reliefRepository.rescueOfflineHistory);
@@ -454,6 +470,7 @@ class _DispatchScreenState extends State<DispatchScreen> {
           : null,
       body: SafeArea(
         child: ListView(
+          controller: _scrollCtrl,
           padding: EdgeInsets.fromLTRB(16, 14, 16, isAssigned ? 90 : 20),
           children: [
             if (_offlineFallback && isRescueAssignedOrHistory) ...[
@@ -615,8 +632,12 @@ class _DispatchScreenState extends State<DispatchScreen> {
                 padding: EdgeInsets.symmetric(vertical: 24),
                 child: Text('Không có yêu cầu phù hợp.'),
               ),
-            for (final item in items)
-              Card(
+            ...() {
+              final safePage = clampPage(currentPage, items.length);
+              final pageItems = paginateSlice(items, safePage);
+              return [
+                for (final item in pageItems)
+                  Card(
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(12),
                   side:
@@ -731,11 +752,37 @@ class _DispatchScreenState extends State<DispatchScreen> {
                   ),
                 ),
               ),
-            if (cursor != null)
-              OutlinedButton(
-                onPressed: loading ? null : () => load(more: true),
-                child: const Text('Xem thêm'),
-              ),
+                PaginationBar(
+                  currentPage: safePage,
+                  currentCount: pageItems.length,
+                  hasPrevious: safePage > 1,
+                  hasNext: hasNextPagedItem(
+                    safePage,
+                    items.length,
+                    hasRemoteMore: !_offlineFallback && cursor != null,
+                  ),
+                  loading: loading,
+                  onPrevious: () {
+                    setState(() => currentPage = safePage - 1);
+                    _scrollToTop();
+                  },
+                  onNext: () async {
+                    if (safePage * kAppPageSize < items.length) {
+                      setState(() => currentPage = safePage + 1);
+                      _scrollToTop();
+                      return;
+                    }
+                    if (!_offlineFallback && cursor != null) {
+                      await load(more: true);
+                      if (mounted && safePage * kAppPageSize < items.length) {
+                        setState(() => currentPage = safePage + 1);
+                        _scrollToTop();
+                      }
+                    }
+                  },
+                ),
+              ];
+            }(),
           ],
         ),
       ),

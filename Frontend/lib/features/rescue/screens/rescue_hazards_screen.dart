@@ -11,6 +11,7 @@ import '../../../core/theme/app_typography.dart';
 import '../../../core/widgets/app_button.dart';
 import '../../../core/widgets/app_header.dart';
 import '../../../core/widgets/evidence_preview.dart';
+import '../../../core/widgets/pagination_bar.dart';
 import '../../../core/widgets/vietnam_map_widget.dart';
 import '../widgets/hazard_report_sheet.dart';
 
@@ -24,8 +25,15 @@ class RescueHazardsScreen extends StatefulWidget {
 }
 
 class _RescueHazardsScreenState extends State<RescueHazardsScreen> {
+  final _scrollCtrl = ScrollController();
   List<Map<String, dynamic>> _hazards = [];
+  List<Map<String, dynamic>> _mapOverviewHazards = [];
+  String? _nextCursor;
+  int? _totalRemote;
+  int _currentPage = 1;
   bool _loading = true;
+  bool _loadingMore = false;
+  bool _online = true;
 
   @override
   void initState() {
@@ -33,30 +41,100 @@ class _RescueHazardsScreenState extends State<RescueHazardsScreen> {
     _load();
   }
 
+  @override
+  void dispose() {
+    _scrollCtrl.dispose();
+    super.dispose();
+  }
+
+  void _scrollToTop() {
+    if (_scrollCtrl.hasClients) {
+      _scrollCtrl.jumpTo(0);
+    }
+  }
+
   Future<void> _load() async {
     setState(() => _loading = true);
+    final localPending = reliefRepository
+        .hazardsForProvince(widget.province)
+        .where((h) => h['localOnly'] == true)
+        .toList();
     try {
-      final overview = await reliefRepository.mapOverview(
+      final page = await reliefRepository.mapHazardsPage(
         province: widget.province,
       );
-      final remote = (overview['hazards'] as List? ?? [])
-          .map((e) => Map<String, dynamic>.from(e as Map))
-          .toList();
-      final localPending = reliefRepository
-          .hazardsForProvince(widget.province)
-          .where((h) => h['localOnly'] == true)
-          .toList();
+      final remote = List<Map<String, dynamic>>.from(page['items'] as List);
+      var mapHazards = remote;
+      try {
+        final overview = await reliefRepository.mapOverview(
+          province: widget.province,
+        );
+        mapHazards = (overview['hazards'] as List? ?? [])
+            .map((e) => Map<String, dynamic>.from(e as Map))
+            .toList();
+      } catch (_) {}
       if (mounted) {
-        setState(() => _hazards = [...localPending, ...remote]);
+        setState(() {
+          _online = true;
+          _currentPage = 1;
+          _hazards = [
+            ...localPending,
+            ...remote.where((r) => !localPending.any((l) => l['id'] == r['id'])),
+          ];
+          _mapOverviewHazards = [
+            ...localPending,
+            ...mapHazards.where(
+              (r) => !localPending.any((l) => l['id'] == r['id']),
+            ),
+          ];
+          _nextCursor = page['nextCursor']?.toString();
+          _totalRemote = (page['total'] as int?) ?? _hazards.length;
+        });
       }
     } catch (_) {
+      final offline = reliefRepository.hazardsForProvince(widget.province);
       if (mounted) {
-        setState(
-          () => _hazards = reliefRepository.hazardsForProvince(widget.province),
-        );
+        setState(() {
+          _online = false;
+          _currentPage = 1;
+          _hazards = offline;
+          _mapOverviewHazards = offline;
+          _nextCursor = null;
+          _totalRemote = null;
+        });
       }
     } finally {
       if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _goNextPage(int safePage) async {
+    if (safePage * kAppPageSize < _hazards.length) {
+      setState(() => _currentPage = safePage + 1);
+      _scrollToTop();
+      return;
+    }
+    if (!_online || _loadingMore || _nextCursor == null) return;
+    setState(() => _loadingMore = true);
+    try {
+      final page = await reliefRepository.mapHazardsPage(
+        province: widget.province,
+        before: _nextCursor,
+      );
+      if (!mounted) return;
+      final fetched = List<Map<String, dynamic>>.from(page['items'] as List);
+      setState(() {
+        _hazards = [
+          ..._hazards,
+          ...fetched.where((r) => !_hazards.any((x) => x['id'] == r['id'])),
+        ];
+        _nextCursor = page['nextCursor']?.toString();
+        _totalRemote = (page['total'] as int?) ?? _totalRemote;
+        _currentPage = safePage + 1;
+      });
+      _scrollToTop();
+    } finally {
+      if (mounted) setState(() => _loadingMore = false);
     }
   }
 
@@ -86,7 +164,7 @@ class _RescueHazardsScreenState extends State<RescueHazardsScreen> {
   @override
   Widget build(BuildContext context) {
     final bounds = vietnamProvinceBounds[widget.province];
-    final mapPoints = _hazards
+    final mapPoints = _mapOverviewHazards
         .where((h) => h['latitude'] != null && h['longitude'] != null)
         .map(
           (h) => MapHazardPoint(
@@ -137,6 +215,7 @@ class _RescueHazardsScreenState extends State<RescueHazardsScreen> {
       ),
       body: SafeArea(
         child: ListView(
+          controller: _scrollCtrl,
           padding: const EdgeInsets.all(16),
           children: [
             if (_loading) const LinearProgressIndicator(),
@@ -150,7 +229,7 @@ class _RescueHazardsScreenState extends State<RescueHazardsScreen> {
             ),
             const SizedBox(height: 12),
             Text(
-              '${widget.province} • ${_hazards.length} điểm nguy hiểm',
+              '${widget.province} • ${_totalRemote ?? _hazards.length} điểm nguy hiểm',
               style: AppTypography.sectionTitle,
             ),
             const SizedBox(height: 8),
@@ -167,7 +246,31 @@ class _RescueHazardsScreenState extends State<RescueHazardsScreen> {
                   style: AppTypography.secondary,
                 ),
               ),
-            for (final h in _hazards) _hazardCard(h),
+            ...() {
+              final safePage = clampPage(_currentPage, _hazards.length);
+              final pageHazards = paginateSlice(_hazards, safePage);
+              final hasNext = hasNextPagedItem(
+                safePage,
+                _hazards.length,
+                hasRemoteMore: _online && _nextCursor != null,
+              );
+              return [
+                for (final h in pageHazards) _hazardCard(h),
+                PaginationBar(
+                  currentPage: safePage,
+                  currentCount: pageHazards.length,
+                  totalCount: _totalRemote,
+                  hasPrevious: safePage > 1,
+                  hasNext: hasNext,
+                  loading: _loadingMore,
+                  onPrevious: () {
+                    setState(() => _currentPage = safePage - 1);
+                    _scrollToTop();
+                  },
+                  onNext: () => _goNextPage(safePage),
+                ),
+              ];
+            }(),
           ],
         ),
       ),

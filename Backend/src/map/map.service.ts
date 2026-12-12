@@ -4,6 +4,7 @@ import { Actor, requireAdmin, requireRole } from '../auth/auth.service.js';
 import { AppConfig } from '../common/config.js';
 import { Database } from '../common/database.js';
 import { ApiError } from '../common/errors.js';
+import { DEFAULT_PAGE_SIZE, normalizePageLimit } from '../common/pagination.js';
 import { PushService } from '../common/push.service.js';
 import { findProvinceForCoordinates, vietnamProvinces } from '../common/vietnam-regions.js';
 
@@ -210,12 +211,40 @@ export class MapService {
     };
   }
 
-  async listHazards(actor: Actor, includeInactive = false) {
+  async listHazards(
+    actor: Actor,
+    includeInactive = false,
+    opts?: { province?: string; before?: string; limit?: unknown }
+  ) {
     const showAll = includeInactive && actor.role === 'admin' && actor.permissions.includes('requests:read');
-    const result = await this.db.pool.query(
-      `SELECT * FROM flood_hazards ${showAll ? '' : 'WHERE active = true'} ORDER BY updated_at DESC LIMIT 200`
-    );
-    return { items: result.rows.map(r => this.formatHazard(r)) };
+    const pageSize = normalizePageLimit(opts?.limit, DEFAULT_PAGE_SIZE, 50);
+    const cursor = opts?.before?.trim() ? z.string().uuid().parse(opts.before.trim()) : null;
+    const province = opts?.province?.trim() || null;
+
+    const [countRes, result] = await Promise.all([
+      this.db.pool.query(
+        `SELECT COUNT(*)::int AS total FROM flood_hazards
+         WHERE ($1::boolean = true OR active = true)
+           AND ($2::text IS NULL OR province = '' OR province = $2)`,
+        [showAll, province]
+      ),
+      this.db.pool.query(
+        `SELECT * FROM flood_hazards
+         WHERE ($1::boolean = true OR active = true)
+           AND ($2::text IS NULL OR province = '' OR province = $2)
+           AND ($3::uuid IS NULL OR (updated_at, id) < (SELECT updated_at, id FROM flood_hazards WHERE id = $3))
+         ORDER BY updated_at DESC, id DESC
+         LIMIT $4`,
+        [showAll, province, cursor, pageSize + 1]
+      ),
+    ]);
+
+    const rows = result.rows.slice(0, pageSize);
+    return {
+      items: rows.map(r => this.formatHazard(r)),
+      nextCursor: result.rows.length > pageSize ? String(rows.at(-1).id) : null,
+      total: Number(countRes.rows[0]?.total ?? rows.length),
+    };
   }
 
   async createHazard(actor: Actor, input: unknown) {

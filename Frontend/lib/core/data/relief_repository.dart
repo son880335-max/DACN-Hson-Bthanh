@@ -42,8 +42,8 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
       _memoryRescueConflicts = [],
       _memoryPendingHazards = [];
   RequestDraft? draft;
-  String? lastError, nextCursor;
-  bool loading = false;
+  String? lastError, nextCursor, noticesNextCursor;
+  bool loading = false, noticesLoadingMore = false;
   Timer? _retry;
   Future<void>? _synchronizing;
   Future<void> _cacheWork = Future.value();
@@ -70,7 +70,9 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
           final saved = Map<String, dynamic>.from(jsonDecode(session));
           final expiry = DateTime.tryParse(saved['expiresAt'] ?? '');
           if (expiry == null || !expiry.isAfter(DateTime.now())) {
-            await _secure.delete(key: 'relief-session');
+            if (!kIsWeb) {
+      await _secure.delete(key: 'relief-session');
+    }
             return;
           }
           api.token = saved['token'];
@@ -109,7 +111,9 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
     final cached = await _read('list');
     items = _jsonList(cached?['items']);
     nextCursor = cached?['nextCursor'];
-    notices = _jsonList((await _read('notices'))?['items']);
+    final cachedNotices = await _read('notices');
+    notices = _jsonList(cachedNotices?['items']);
+    noticesNextCursor = cachedNotices?['nextCursor']?.toString();
     final saved = await _read('draft');
     draft = saved == null ? null : RequestDraft.fromJson(saved);
     final cachedCatalogs = await _read('catalogs');
@@ -186,7 +190,9 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
     } on ApiFailure {
       /* Local session is removed even offline. */
     }
-    await _secure.delete(key: 'relief-session');
+    if (!kIsWeb) {
+      await _secure.delete(key: 'relief-session');
+    }
     api.token = null;
     _sessionEpoch++;
     loading = false;
@@ -214,6 +220,9 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
     _vault = null;
     items = [];
     notices = [];
+    nextCursor = null;
+    noticesNextCursor = null;
+    noticesLoadingMore = false;
     operations = [];
     rescueOfflineTasks = [];
     rescueOfflineHazards = [];
@@ -407,10 +416,43 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
   Future<Uint8List> downloadTeamDocument(String docId) =>
       api.downloadTeamDocument(docId);
 
+  Future<Map<String, dynamic>> _pagedGet(
+    String path, {
+    Map<String, String?> query = const {},
+  }) async {
+    final clean = <String, String>{};
+    for (final entry in query.entries) {
+      final v = entry.value?.trim() ?? '';
+      if (v.isNotEmpty) clean[entry.key] = v;
+    }
+    final suffix = clean.isEmpty ? '' : '?${Uri(queryParameters: clean).query}';
+    final result = await api.json('GET', '$path$suffix');
+    return {
+      'items': _jsonList(result['items']),
+      'nextCursor': result['nextCursor']?.toString(),
+      'total': (result['total'] as num?)?.toInt(),
+    };
+  }
+
+  Future<Map<String, dynamic>> adminListTeamsPage({
+    String? status,
+    String? province,
+    String? search,
+    String? before,
+  }) =>
+      _pagedGet(
+        '/admin/teams',
+        query: {
+          'status': status,
+          'province': province,
+          'search': search,
+          'before': before,
+        },
+      );
+
   Future<List<Map<String, dynamic>>> adminListTeams({String? status}) async {
-    final query = status == null ? '' : '?status=${Uri.encodeQueryComponent(status)}';
-    final result = await api.json('GET', '/admin/teams$query');
-    return _jsonList(result['items']);
+    final page = await adminListTeamsPage(status: status);
+    return List<Map<String, dynamic>>.from(page['items'] as List);
   }
 
   Future<Map<String, dynamic>> adminGetTeam(String teamId) async {
@@ -431,20 +473,22 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
     return Map<String, dynamic>.from(result);
   }
 
+  Future<Map<String, dynamic>> adminListAccountsPage({
+    String? search,
+    String? role,
+    String? before,
+  }) =>
+      _pagedGet(
+        '/admin/accounts',
+        query: {'search': search, 'role': role, 'before': before},
+      );
+
   Future<List<Map<String, dynamic>>> adminListAccounts({
     String? search,
     String? role,
   }) async {
-    final params = <String>[];
-    if (search != null && search.trim().isNotEmpty) {
-      params.add('search=${Uri.encodeQueryComponent(search.trim())}');
-    }
-    if (role != null && role.isNotEmpty) {
-      params.add('role=${Uri.encodeQueryComponent(role)}');
-    }
-    final query = params.isEmpty ? '' : '?${params.join('&')}';
-    final result = await api.json('GET', '/admin/accounts$query');
-    return _jsonList(result['items']);
+    final page = await adminListAccountsPage(search: search, role: role);
+    return List<Map<String, dynamic>>.from(page['items'] as List);
   }
 
   Future<void> adminLockAccount(String id, String reason) async {
@@ -459,16 +503,26 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
     await api.json('POST', '/admin/accounts/$id/unlock', body: {});
   }
 
+  Future<Map<String, dynamic>> adminListAuditPage({
+    String? action,
+    int limit = 50,
+    String? before,
+  }) =>
+      _pagedGet(
+        '/admin/audit',
+        query: {
+          'limit': '$limit',
+          'action': action,
+          'before': before,
+        },
+      );
+
   Future<List<Map<String, dynamic>>> adminListAudit({
     String? action,
     int limit = 50,
   }) async {
-    final params = <String>['limit=$limit'];
-    if (action != null && action.trim().isNotEmpty) {
-      params.add('action=${Uri.encodeQueryComponent(action.trim())}');
-    }
-    final result = await api.json('GET', '/admin/audit?${params.join('&')}');
-    return _jsonList(result['items']);
+    final page = await adminListAuditPage(action: action, limit: limit);
+    return List<Map<String, dynamic>>.from(page['items'] as List);
   }
 
   Future<void> adminUpdatePermissions(
@@ -696,14 +750,25 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
     return _jsonList(result['items']);
   }
 
+  Future<Map<String, dynamic>> mapHazardsPage({
+    bool includeInactive = false,
+    String? province,
+    String? before,
+  }) =>
+      _pagedGet(
+        '/map/hazards',
+        query: {
+          if (includeInactive) 'includeInactive': '1',
+          'province': province,
+          'before': before,
+        },
+      );
+
   Future<List<Map<String, dynamic>>> mapHazards({
     bool includeInactive = false,
   }) async {
-    final result = await api.json(
-      'GET',
-      '/map/hazards${includeInactive ? '?includeInactive=1' : ''}',
-    );
-    return _jsonList(result['items']);
+    final page = await mapHazardsPage(includeInactive: includeInactive);
+    return List<Map<String, dynamic>>.from(page['items'] as List);
   }
 
   Future<Map<String, dynamic>> createHazard(Map<String, dynamic> body) async {
@@ -758,14 +823,20 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
     return Map<String, dynamic>.from(result);
   }
 
+  Future<Map<String, dynamic>> adminListSmsQueuePage({
+    String status = 'pending_review',
+    String? before,
+  }) =>
+      _pagedGet(
+        '/admin/sms/queue',
+        query: {'status': status, 'before': before},
+      );
+
   Future<List<Map<String, dynamic>>> adminListSmsQueue({
     String status = 'pending_review',
   }) async {
-    final result = await api.json(
-      'GET',
-      '/admin/sms/queue?status=${Uri.encodeQueryComponent(status)}',
-    );
-    return _jsonList(result['items']);
+    final page = await adminListSmsQueuePage(status: status);
+    return List<Map<String, dynamic>>.from(page['items'] as List);
   }
 
   Future<Map<String, dynamic>> adminResolveSmsQueue(
@@ -1434,14 +1505,20 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
   }
 
+  Future<Map<String, dynamic>> adminListOfflineConflictsPage({
+    String status = 'pending',
+    String? before,
+  }) =>
+      _pagedGet(
+        '/admin/offline-conflicts',
+        query: {'status': status, 'before': before},
+      );
+
   Future<List<Map<String, dynamic>>> adminListOfflineConflicts({
     String status = 'pending',
   }) async {
-    final result = await api.json(
-      'GET',
-      '/admin/offline-conflicts?status=${Uri.encodeQueryComponent(status)}',
-    );
-    return _jsonList(result['items']);
+    final page = await adminListOfflineConflictsPage(status: status);
+    return List<Map<String, dynamic>>.from(page['items'] as List);
   }
 
   Future<Map<String, dynamic>> adminResolveOfflineConflict(
@@ -1582,6 +1659,7 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
       final noticeResult = await api.json('GET', '/notices');
       if (epoch != _sessionEpoch) return;
       notices = _jsonList(noticeResult['items']);
+      noticesNextCursor = noticeResult['nextCursor']?.toString();
       await _write('notices', noticeResult);
       await loadCatalogs();
       lastError = null;
@@ -1590,6 +1668,38 @@ class ReliefRepository extends ChangeNotifier with WidgetsBindingObserver {
     } finally {
       if (epoch == _sessionEpoch) {
         loading = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> loadMoreNotices() async {
+    final cursor = noticesNextCursor;
+    if (!signedIn || noticesLoadingMore || cursor == null || cursor.isEmpty) {
+      return;
+    }
+    final epoch = _sessionEpoch;
+    noticesLoadingMore = true;
+    notifyListeners();
+    try {
+      final res = await api.json(
+        'GET',
+        '/notices?before=${Uri.encodeQueryComponent(cursor)}',
+      );
+      if (epoch != _sessionEpoch) return;
+      final fetched = _jsonList(res['items']);
+      notices = [
+        ...notices,
+        ...fetched.where((n) => !notices.any((x) => x['id'] == n['id'])),
+      ];
+      noticesNextCursor = res['nextCursor']?.toString();
+      await _write('notices', {
+        'items': notices,
+        'nextCursor': noticesNextCursor,
+      });
+    } finally {
+      if (epoch == _sessionEpoch) {
+        noticesLoadingMore = false;
         notifyListeners();
       }
     }

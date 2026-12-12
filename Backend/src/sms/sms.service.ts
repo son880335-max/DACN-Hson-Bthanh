@@ -5,6 +5,7 @@ import { CatalogsService } from '../common/catalogs.js';
 import { AppConfig } from '../common/config.js';
 import { Database } from '../common/database.js';
 import { ApiError } from '../common/errors.js';
+import { DEFAULT_PAGE_SIZE, normalizePageLimit } from '../common/pagination.js';
 import { PushService } from '../common/push.service.js';
 import { reliefTypes, urgencyLevels } from '../requests/schemas.js';
 import { AndroidSmsGatewayClient } from './sms-gateway.client.js';
@@ -575,19 +576,33 @@ export class SmsService {
     return { id: msgId, status: 'processed', requestId: reqId, reply };
   }
 
-  async listQueue(actor: Actor, status?: string) {
+  async listQueue(actor: Actor, status?: string, before?: string, limit?: unknown) {
     requireAdmin(actor, 'requests:read');
-    const filter = status ? z.enum(['pending_review', 'processed', 'rejected', 'received']).parse(status) : 'pending_review';
-    const res = await this.db.pool.query(
-      `SELECT id, phone, body, status, error_code, error_reason, parsed_payload, request_id,
-              resolved_by, resolved_at, resolution_note, created_at
-       FROM sms_messages
-       WHERE direction='inbound' AND status=$1
-       ORDER BY created_at DESC LIMIT 100`,
-      [filter]
-    );
+    const parsedStatus = status ? z.enum(['pending_review', 'processed', 'rejected', 'received', 'all']).parse(status) : 'pending_review';
+    const filter = parsedStatus === 'all' ? null : parsedStatus;
+    const cursor = before?.trim() ? z.string().uuid().parse(before.trim()) : null;
+    const pageSize = normalizePageLimit(limit, DEFAULT_PAGE_SIZE, 50);
+
+    const [countRes, res] = await Promise.all([
+      this.db.pool.query(
+        `SELECT COUNT(*)::int AS total FROM sms_messages WHERE direction='inbound' AND ($1::text IS NULL OR status=$1)`,
+        [filter]
+      ),
+      this.db.pool.query(
+        `SELECT id, phone, body, status, error_code, error_reason, parsed_payload, request_id,
+                resolved_by, resolved_at, resolution_note, created_at
+         FROM sms_messages
+         WHERE direction='inbound' AND ($1::text IS NULL OR status=$1)
+           AND ($2::uuid IS NULL OR (created_at, id) < (SELECT created_at, id FROM sms_messages WHERE id=$2))
+         ORDER BY created_at DESC, id DESC
+         LIMIT $3`,
+        [filter, cursor, pageSize + 1]
+      ),
+    ]);
+
+    const rows = res.rows.slice(0, pageSize);
     return {
-      items: res.rows.map(r => ({
+      items: rows.map(r => ({
         id: r.id,
         phone: r.phone,
         body: r.body,
@@ -600,6 +615,8 @@ export class SmsService {
         resolvedAt: r.resolved_at ? new Date(r.resolved_at).toISOString() : null,
         createdAt: new Date(r.created_at).toISOString(),
       })),
+      nextCursor: res.rows.length > pageSize ? String(rows.at(-1).id) : null,
+      total: Number(countRes.rows[0]?.total ?? rows.length),
     };
   }
 

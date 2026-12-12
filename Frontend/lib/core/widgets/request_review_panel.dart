@@ -6,6 +6,7 @@ import '../data/request_presentation.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 import 'evidence_preview.dart';
+import 'pagination_bar.dart';
 import 'sync_status.dart';
 
 class RequestReviewPanel extends StatefulWidget {
@@ -26,6 +27,11 @@ class _RequestReviewPanelState extends State<RequestReviewPanel> {
   final List<Json> _olderHistory = [];
   String? _historyCursor;
   bool _historyStarted = false, _historyLoading = false;
+  int _historyPage = 1;
+  final List<Json> _olderReports = [];
+  String? _reportsCursor;
+  bool _reportsStarted = false, _reportsLoading = false;
+  int _reportsPage = 1;
   @override
   void didUpdateWidget(covariant RequestReviewPanel oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -34,12 +40,17 @@ class _RequestReviewPanelState extends State<RequestReviewPanel> {
       _olderHistory.clear();
       _historyStarted = false;
       _historyCursor = null;
+      _historyPage = 1;
+      _olderReports.clear();
+      _reportsStarted = false;
+      _reportsCursor = null;
+      _reportsPage = 1;
       _similar = null;
     }
   }
 
-  Future<void> _moreHistory() async {
-    if (_historyLoading) return;
+  Future<bool> _moreHistory() async {
+    if (_historyLoading) return false;
     setState(() => _historyLoading = true);
     final requestId = widget.request['id'];
     final revision = widget.request['revision'];
@@ -47,7 +58,7 @@ class _RequestReviewPanelState extends State<RequestReviewPanel> {
       final cursor = _historyStarted
           ? _historyCursor
           : widget.request['historyNextCursor'];
-      if (cursor == null) return;
+      if (cursor == null) return false;
       final page = await reliefRepository.api.json(
         'GET',
         '/requests/${widget.request['id']}/history?before=$cursor',
@@ -55,7 +66,7 @@ class _RequestReviewPanelState extends State<RequestReviewPanel> {
       if (!mounted ||
           widget.request['id'] != requestId ||
           widget.request['revision'] != revision) {
-        return;
+        return false;
       }
       setState(() {
         _olderHistory.addAll(
@@ -64,10 +75,47 @@ class _RequestReviewPanelState extends State<RequestReviewPanel> {
         _historyCursor = page['nextCursor'];
         _historyStarted = true;
       });
+      return true;
     } catch (error) {
       if (mounted) showFailure(context, error);
+      return false;
     } finally {
       if (mounted) setState(() => _historyLoading = false);
+    }
+  }
+
+  Future<bool> _moreReports() async {
+    if (_reportsLoading) return false;
+    setState(() => _reportsLoading = true);
+    final requestId = widget.request['id'];
+    final revision = widget.request['revision'];
+    try {
+      final cursor = _reportsStarted
+          ? _reportsCursor
+          : widget.request['reportsNextCursor'];
+      if (cursor == null) return false;
+      final page = await reliefRepository.api.json(
+        'GET',
+        '/requests/${widget.request['id']}/reports?before=$cursor',
+      );
+      if (!mounted ||
+          widget.request['id'] != requestId ||
+          widget.request['revision'] != revision) {
+        return false;
+      }
+      setState(() {
+        _olderReports.addAll(
+          (page['items'] as List).map((e) => Map<String, dynamic>.from(e)),
+        );
+        _reportsCursor = page['nextCursor'];
+        _reportsStarted = true;
+      });
+      return true;
+    } catch (error) {
+      if (mounted) showFailure(context, error);
+      return false;
+    } finally {
+      if (mounted) setState(() => _reportsLoading = false);
     }
   }
 
@@ -198,7 +246,15 @@ class _RequestReviewPanelState extends State<RequestReviewPanel> {
     };
     final photos = r['evidence'] as List? ?? [],
         history = [...r['history'] as List? ?? [], ..._olderHistory],
-        reports = r['reports'] as List? ?? [];
+        reports = [...r['reports'] as List? ?? [], ..._olderReports];
+    final safeHistoryPage = clampPage(_historyPage, history.length);
+    final historyPageItems = paginateSlice(history, safeHistoryPage);
+    final historyRemoteMore =
+        (_historyStarted ? _historyCursor : r['historyNextCursor']) != null;
+    final safeReportsPage = clampPage(_reportsPage, reports.length);
+    final reportsPageItems = paginateSlice(reports, safeReportsPage);
+    final reportsRemoteMore =
+        (_reportsStarted ? _reportsCursor : r['reportsNextCursor']) != null;
     return Container(
       margin: const EdgeInsets.only(top: 16, bottom: 16),
       child: Material(
@@ -273,11 +329,11 @@ class _RequestReviewPanelState extends State<RequestReviewPanel> {
                 title: const Text('Lịch sử cập nhật'),
                 children: [
                   SizedBox(
-                    height: history.isEmpty ? 48 : 220,
+                    height: historyPageItems.isEmpty ? 48 : 220,
                     child: ListView.builder(
-                      itemCount: history.length,
+                      itemCount: historyPageItems.length,
                       itemBuilder: (context, index) {
-                        final h = history[index];
+                        final h = historyPageItems[index];
                         final actions = {
                           'submitted': 'Đã gửi',
                           'updated': 'Đã sửa',
@@ -296,20 +352,32 @@ class _RequestReviewPanelState extends State<RequestReviewPanel> {
                       },
                     ),
                   ),
-                  if ((_historyStarted
-                          ? _historyCursor
-                          : r['historyNextCursor']) !=
-                      null)
-                    TextButton(
-                      onPressed: _historyLoading ? null : _moreHistory,
-                      child: Text(
-                        _historyLoading ? 'Đang tải...' : 'Xem lịch sử cũ hơn',
-                      ),
+                  PaginationBar(
+                    currentPage: safeHistoryPage,
+                    currentCount: historyPageItems.length,
+                    hasPrevious: safeHistoryPage > 1,
+                    hasNext: hasNextPagedItem(
+                      safeHistoryPage,
+                      history.length,
+                      hasRemoteMore: historyRemoteMore,
                     ),
+                    loading: _historyLoading,
+                    onPrevious: () =>
+                        setState(() => _historyPage = safeHistoryPage - 1),
+                    onNext: () async {
+                      if (safeHistoryPage * kAppPageSize < history.length) {
+                        setState(() => _historyPage = safeHistoryPage + 1);
+                        return;
+                      }
+                      if (await _moreHistory() && mounted) {
+                        setState(() => _historyPage = safeHistoryPage + 1);
+                      }
+                    },
+                  ),
                 ],
               ),
               if (admin) ...[
-                for (final report in reports)
+                for (final report in reportsPageItems)
                   ListTile(
                     contentPadding: EdgeInsets.zero,
                     leading: const Icon(Icons.flag_outlined),
@@ -318,6 +386,28 @@ class _RequestReviewPanelState extends State<RequestReviewPanel> {
                       formatTimestamp(report['at'], seconds: true),
                     ),
                   ),
+                PaginationBar(
+                  currentPage: safeReportsPage,
+                  currentCount: reportsPageItems.length,
+                  hasPrevious: safeReportsPage > 1,
+                  hasNext: hasNextPagedItem(
+                    safeReportsPage,
+                    reports.length,
+                    hasRemoteMore: reportsRemoteMore,
+                  ),
+                  loading: _reportsLoading,
+                  onPrevious: () =>
+                      setState(() => _reportsPage = safeReportsPage - 1),
+                  onNext: () async {
+                    if (safeReportsPage * kAppPageSize < reports.length) {
+                      setState(() => _reportsPage = safeReportsPage + 1);
+                      return;
+                    }
+                    if (await _moreReports() && mounted) {
+                      setState(() => _reportsPage = safeReportsPage + 1);
+                    }
+                  },
+                ),
                 TextButton.icon(
                   onPressed: () => setState(() {
                     _similar = reliefRepository.api.json(

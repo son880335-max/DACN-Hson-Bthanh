@@ -14,6 +14,7 @@ import '../data/request_presentation.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 import 'auth_guard.dart';
+import 'pagination_bar.dart';
 import 'permission_helper.dart';
 import 'sync_status.dart';
 
@@ -68,9 +69,24 @@ class _NoticesSheet extends StatefulWidget {
 }
 
 class _NoticesSheetState extends State<_NoticesSheet> {
+  final _scrollCtrl = ScrollController();
   bool _markingAll = false;
   bool _onlyUnread = false;
   bool _notificationGranted = false;
+  int _currentPage = 1;
+  bool _loadingMore = false;
+
+  @override
+  void dispose() {
+    _scrollCtrl.dispose();
+    super.dispose();
+  }
+
+  void _scrollToTop() {
+    if (_scrollCtrl.hasClients) {
+      _scrollCtrl.jumpTo(0);
+    }
+  }
 
   @override
   void initState() {
@@ -339,6 +355,25 @@ class _NoticesSheetState extends State<_NoticesSheet> {
     );
   }
 
+  Future<void> _goNextPage(int safePage, int visibleCount) async {
+    if (safePage * kAppPageSize < visibleCount) {
+      setState(() => _currentPage = safePage + 1);
+      _scrollToTop();
+      return;
+    }
+    if (_loadingMore || reliefRepository.noticesNextCursor == null) return;
+    setState(() => _loadingMore = true);
+    try {
+      await reliefRepository.loadMoreNotices();
+      if (mounted) {
+        setState(() => _currentPage = safePage + 1);
+        _scrollToTop();
+      }
+    } finally {
+      if (mounted) setState(() => _loadingMore = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final maxHeight = MediaQuery.of(context).size.height * 0.88;
@@ -352,10 +387,17 @@ class _NoticesSheetState extends State<_NoticesSheet> {
           final visibleNotices = _onlyUnread
               ? allNotices.where((n) => n['read'] != true).toList()
               : allNotices;
-          final todayNotices = visibleNotices
+          final safePage = clampPage(_currentPage, visibleNotices.length);
+          final pageNotices = paginateSlice(visibleNotices, safePage);
+          final hasNext = hasNextPagedItem(
+            safePage,
+            visibleNotices.length,
+            hasRemoteMore: reliefRepository.noticesNextCursor != null,
+          );
+          final todayNotices = pageNotices
               .where((n) => _isToday(n['createdAt']?.toString()))
               .toList();
-          final earlierNotices = visibleNotices
+          final earlierNotices = pageNotices
               .where((n) => !_isToday(n['createdAt']?.toString()))
               .toList();
 
@@ -448,15 +490,19 @@ class _NoticesSheetState extends State<_NoticesSheet> {
                           ChoiceChip(
                             label: Text('Tất cả (${allNotices.length})'),
                             selected: !_onlyUnread,
-                            onSelected: (_) =>
-                                setState(() => _onlyUnread = false),
+                            onSelected: (_) => setState(() {
+                              _onlyUnread = false;
+                              _currentPage = 1;
+                            }),
                           ),
                           const SizedBox(width: 8),
                           ChoiceChip(
                             label: Text('Chưa đọc ($unreadCount)'),
                             selected: _onlyUnread,
-                            onSelected: (_) =>
-                                setState(() => _onlyUnread = true),
+                            onSelected: (_) => setState(() {
+                              _onlyUnread = true;
+                              _currentPage = 1;
+                            }),
                           ),
                         ],
                       ),
@@ -543,6 +589,7 @@ class _NoticesSheetState extends State<_NoticesSheet> {
                         ),
                       )
                     : ListView(
+                        controller: _scrollCtrl,
                         shrinkWrap: true,
                         padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
                         children: [
@@ -582,6 +629,19 @@ class _NoticesSheetState extends State<_NoticesSheet> {
                               const SizedBox(height: 10),
                             ],
                           ],
+                          PaginationBar(
+                            currentPage: safePage,
+                            currentCount: pageNotices.length,
+                            hasPrevious: safePage > 1,
+                            hasNext: hasNext,
+                            loading: _loadingMore,
+                            onPrevious: () {
+                              setState(() => _currentPage = safePage - 1);
+                              _scrollToTop();
+                            },
+                            onNext: () =>
+                                _goNextPage(safePage, visibleNotices.length),
+                          ),
                         ],
                       ),
               ),

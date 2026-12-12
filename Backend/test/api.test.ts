@@ -307,9 +307,9 @@ test('similarity includes distant matching text as well as nearby candidates; hi
   assert.equal(result.statusCode,200,result.body);
   assert.equal(result.json().items.some((item:any)=>item.id===distant),true);
   assert.equal((await send('GET','/requests/'+source+'/similar',limited)).statusCode,403);
-  for(let i=0;i<24;i++)await db.pool.query("INSERT INTO request_history(request_id,actor_id,action,revision,details) VALUES($1,$2,'fixture',1,'{}')",[source,ids.citizen]);
+  for(let i=0;i<54;i++)await db.pool.query("INSERT INTO request_history(request_id,actor_id,action,revision,details) VALUES($1,$2,'fixture',1,'{}')",[source,ids.citizen]);
   const page=await send('GET','/requests/'+source+'/history',citizen);
-  assert.equal(page.json().items.length,20);
+  assert.equal(page.json().items.length,50);
   const tail=await send('GET','/requests/'+source+'/history?before='+page.json().nextCursor,citizen);
   assert.equal(tail.json().items.length,5);
   assert.equal((await send('GET','/requests/'+source+'/history',other)).statusCode,404);

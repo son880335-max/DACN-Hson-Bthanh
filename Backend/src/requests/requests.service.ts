@@ -8,6 +8,7 @@ import { AppConfig } from '../common/config.js';
 import { Database } from '../common/database.js';
 import { ApiError } from '../common/errors.js';
 import { Operations } from '../common/operations.js';
+import { DEFAULT_PAGE_SIZE, normalizePageLimit } from '../common/pagination.js';
 import { PushService } from '../common/push.service.js';
 import { cancelSchema, feedbackSchema, reportSchema, RequestData, reviewSchema, submitSchema } from './schemas.js';
 
@@ -301,8 +302,8 @@ export class RequestsService {
     const [owner, photos, history, reports, outcomeRes, feedbackRes] = await Promise.all([
       this.db.pool.query('SELECT display_name,phone FROM accounts WHERE id=$1', [row.owner_id]),
       this.db.pool.query('SELECT id,kind,byte_length,captured_at,latitude,longitude,received_at FROM evidence WHERE request_id=$1 ORDER BY received_at,id', [id]),
-      this.db.pool.query('SELECT id,action,revision,details,created_at FROM request_history WHERE request_id=$1 ORDER BY id DESC LIMIT 21', [id]),
-      actor.role === 'admin' ? this.db.pool.query('SELECT id,reason,created_at FROM fraud_reports WHERE request_id=$1 ORDER BY created_at DESC LIMIT 100', [id]) : Promise.resolve({ rows: [] }),
+      this.db.pool.query('SELECT id,action,revision,details,created_at FROM request_history WHERE request_id=$1 ORDER BY id DESC LIMIT 51', [id]),
+      actor.role === 'admin' ? this.db.pool.query('SELECT id,reason,created_at FROM fraud_reports WHERE request_id=$1 ORDER BY created_at DESC, id DESC LIMIT 51', [id]) : Promise.resolve({ rows: [] }),
       this.db.pool.query(
         `SELECT o.people_reached, o.delivered_items, o.notes, o.completed_at, a.display_name AS team_name
          FROM rescue_outcomes o
@@ -340,9 +341,10 @@ export class RequestsService {
         createdAt: new Date(feedbackRow.created_at).toISOString(),
         updatedAt: new Date(feedbackRow.updated_at).toISOString(),
       } : null,
-      history: history.rows.slice(0,20).map(h => ({ id: String(h.id), action: h.action, revision: h.revision, details: h.details, at: new Date(h.created_at).toISOString() })),
-      historyNextCursor: history.rows.length>20 ? String(history.rows[19].id) : null,
-      reports: reports.rows.map(r => ({ id: r.id, reason: r.reason, at: new Date(r.created_at).toISOString() })),
+      history: history.rows.slice(0, DEFAULT_PAGE_SIZE).map(h => ({ id: String(h.id), action: h.action, revision: h.revision, details: h.details, at: new Date(h.created_at).toISOString() })),
+      historyNextCursor: history.rows.length > DEFAULT_PAGE_SIZE ? String(history.rows[DEFAULT_PAGE_SIZE - 1].id) : null,
+      reports: reports.rows.slice(0, DEFAULT_PAGE_SIZE).map(r => ({ id: r.id, reason: r.reason, at: new Date(r.created_at).toISOString() })),
+      reportsNextCursor: reports.rows.length > DEFAULT_PAGE_SIZE ? String(reports.rows[DEFAULT_PAGE_SIZE - 1].id) : null,
     };
   }
   async submitFeedback(actor: Actor, id: string, input: unknown) {
@@ -383,29 +385,49 @@ export class RequestsService {
       };
     });
   }
-  async history(actor: Actor, id: string, before?: string) {
+  async history(actor: Actor, id: string, before?: string, limit?: unknown) {
     await this.canReadPrivate(actor,id);
+    const pageSize = normalizePageLimit(limit, DEFAULT_PAGE_SIZE, 50);
     const cursor=before ? z.string().regex(/^\d{1,18}$/).parse(before) : null;
-    const result=await this.db.pool.query('SELECT id,action,revision,details,created_at FROM request_history WHERE request_id=$1 AND ($2::bigint IS NULL OR id<$2) ORDER BY id DESC LIMIT 21',[id,cursor]);
-    const rows=result.rows.slice(0,20);
+    const result=await this.db.pool.query('SELECT id,action,revision,details,created_at FROM request_history WHERE request_id=$1 AND ($2::bigint IS NULL OR id<$2) ORDER BY id DESC LIMIT $3',[id,cursor,pageSize+1]);
+    const rows=result.rows.slice(0,pageSize);
     return {items:rows.map(h=>({id:String(h.id),action:h.action,revision:h.revision,details:h.details,at:new Date(h.created_at).toISOString()})),
-      nextCursor:result.rows.length>20?String(rows.at(-1).id):null};
+      nextCursor:result.rows.length>pageSize?String(rows.at(-1).id):null};
   }
-  async list(actor: Actor, before?: string) {
+  async reports(actor: Actor, id: string, before?: string, limit?: unknown) {
+    requireAdmin(actor, 'requests:read');
+    await this.canReadPrivate(actor, id);
+    const pageSize = normalizePageLimit(limit, DEFAULT_PAGE_SIZE, 50);
+    const cursor = before ? z.string().uuid().parse(before) : null;
+    const result = await this.db.pool.query(
+      `SELECT id, reason, created_at FROM fraud_reports
+       WHERE request_id=$1
+         AND ($2::uuid IS NULL OR (created_at, id) < (SELECT created_at, id FROM fraud_reports WHERE id=$2 AND request_id=$1))
+       ORDER BY created_at DESC, id DESC LIMIT $3`,
+      [id, cursor, pageSize + 1]
+    );
+    const rows = result.rows.slice(0, pageSize);
+    return {
+      items: rows.map(r => ({ id: r.id, reason: r.reason, at: new Date(r.created_at).toISOString() })),
+      nextCursor: result.rows.length > pageSize ? String(rows.at(-1).id) : null,
+    };
+  }
+  async list(actor: Actor, before?: string, limit?: unknown) {
     if (actor.role === 'admin') requireAdmin(actor, 'requests:read');
+    const pageSize = normalizePageLimit(limit, DEFAULT_PAGE_SIZE, 50);
     const cursor = before ? z.string().uuid().parse(before) : null;
     const result = await this.db.pool.query(`SELECT r.*,a.display_name,a.phone FROM relief_requests r JOIN accounts a ON a.id=r.owner_id WHERE
       ($1='admin' OR ($1='citizen' AND r.owner_id=$2) OR ($1='rescue' AND EXISTS
         (SELECT 1 FROM assignments a WHERE a.request_id=r.id AND a.rescuer_id=$2 AND a.ended_at IS NULL)))
       AND ($3::uuid IS NULL OR (r.created_at,r.id)<(SELECT created_at,id FROM relief_requests WHERE id=$3))
-      ORDER BY r.created_at DESC,r.id DESC LIMIT 31`, [actor.role, actor.id, cursor]);
-    const rows = result.rows.slice(0, 30);
+      ORDER BY r.created_at DESC,r.id DESC LIMIT $4`, [actor.role, actor.id, cursor, pageSize + 1]);
+    const rows = result.rows.slice(0, pageSize);
     if (actor.role === 'admin' && rows.length > 0) {
       await recordBatchAccessAudit(this.db, actor, rows.map(r => r.id), 'list_contact_view');
     }
     return { items: rows.map(r => ({ ...this.summary(r), address: r.data.address,
       ...(actor.role === 'admin' ? { contact: { name: r.display_name, phone: r.phone } } : {}) })),
-      nextCursor: result.rows.length > 30 ? rows.at(-1).id : null };
+      nextCursor: result.rows.length > pageSize ? rows.at(-1).id : null };
   }
   async similar(actor: Actor, id: string) {
     requireAdmin(actor, 'requests:review');
@@ -445,8 +467,9 @@ export class RequestsService {
     }
     return 'requestUpdates';
   }
-  async notices(actor: Actor, before?: string, includeAll = false) {
-    const cursor = before ? z.string().regex(/^\d{1,18}$/).parse(before) : null;
+  async notices(actor: Actor, before?: string, includeAll = false, limit?: unknown) {
+    const pageSize = normalizePageLimit(limit, DEFAULT_PAGE_SIZE, 50);
+    let cursor = before ? z.string().regex(/^\d{1,18}$/).parse(before) : null;
     const prefRes = await this.db.pool.query('SELECT notification_preferences FROM accounts WHERE id=$1', [actor.id]);
     const rawPrefs = prefRes.rows[0]?.notification_preferences ?? {};
     const prefs = {
@@ -455,15 +478,36 @@ export class RequestsService {
       taskChanges: rawPrefs.taskChanges ?? DEFAULT_NOTIFICATION_PREFERENCES.taskChanges,
       floodAlerts: rawPrefs.floodAlerts ?? DEFAULT_NOTIFICATION_PREFERENCES.floodAlerts,
     };
-    const result = await this.db.pool.query('SELECT id,request_id,kind,message,created_at,read_at FROM notices WHERE account_id=$1 AND ($2::bigint IS NULL OR id<$2) ORDER BY id DESC LIMIT 60', [actor.id, cursor]);
-    const filtered = result.rows.filter(n => {
-      if (includeAll) return true;
-      const cat = this.classifyNoticeCategory(n.kind, n.message);
-      return prefs[cat] !== false;
-    });
-    const rows = filtered.slice(0, 30);
-    return { items: rows.map(n => ({ id: String(n.id), requestId: n.request_id, kind: n.kind, category: this.classifyNoticeCategory(n.kind, n.message), message: n.message,
-      createdAt: new Date(n.created_at).toISOString(), read: !!n.read_at })), nextCursor: filtered.length>30 ? String(rows.at(-1).id) : null };
+    const filtered: any[] = [];
+    const batchSize = 100;
+    while (filtered.length <= pageSize) {
+      const result = await this.db.pool.query(
+        'SELECT id,request_id,kind,message,created_at,read_at FROM notices WHERE account_id=$1 AND ($2::bigint IS NULL OR id<$2) ORDER BY id DESC LIMIT $3',
+        [actor.id, cursor, batchSize]
+      );
+      if (!result.rows.length) break;
+      for (const n of result.rows) {
+        if (includeAll || prefs[this.classifyNoticeCategory(n.kind, n.message)] !== false) {
+          filtered.push(n);
+          if (filtered.length > pageSize) break;
+        }
+      }
+      if (result.rows.length < batchSize) break;
+      cursor = String(result.rows[result.rows.length - 1].id);
+    }
+    const rows = filtered.slice(0, pageSize);
+    return {
+      items: rows.map(n => ({
+        id: String(n.id),
+        requestId: n.request_id,
+        kind: n.kind,
+        category: this.classifyNoticeCategory(n.kind, n.message),
+        message: n.message,
+        createdAt: new Date(n.created_at).toISOString(),
+        read: !!n.read_at,
+      })),
+      nextCursor: filtered.length > pageSize ? String(rows.at(-1).id) : null,
+    };
   }
   async readNotice(actor: Actor, id: string) {
     z.string().regex(/^\d{1,18}$/).parse(id);

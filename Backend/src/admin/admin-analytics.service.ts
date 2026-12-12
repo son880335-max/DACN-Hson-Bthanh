@@ -2,6 +2,12 @@ import { z } from 'zod';
 import { Actor, requireAdmin } from '../auth/auth.service.js';
 import { Database } from '../common/database.js';
 import { ApiError } from '../common/errors.js';
+import {
+  decodeCompositeCursor,
+  DEFAULT_PAGE_SIZE,
+  encodeCompositeCursor,
+  normalizePageLimit,
+} from '../common/pagination.js';
 
 function escapeCsvCell(value: unknown): string {
   const raw = value === null || value === undefined ? '' : String(value);
@@ -413,16 +419,15 @@ export class AdminAnalyticsService {
     };
   }
 
-  async unifiedAudit(actor: Actor, input: { action?: string; limit?: string }) {
+  async unifiedAudit(actor: Actor, input: { action?: string; limit?: string; before?: string }) {
     requireAdmin(actor, 'requests:read');
     requireAdmin(actor, 'audit:read');
     const cleanAction = input.action?.trim() || null;
-    const limit = input.limit
-      ? z.coerce.number().int().min(1).max(100).parse(input.limit)
-      : 50;
+    const limit = normalizePageLimit(input.limit, DEFAULT_PAGE_SIZE, 100);
+    const cursor = decodeCompositeCursor(input.before);
 
     const res = await this.db.pool.query(
-      `SELECT * FROM (
+      `SELECT *, to_char(combined.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_ts FROM (
          SELECT
            'admin-' || l.id::text AS id,
            'admin' AS source,
@@ -451,13 +456,16 @@ export class AdminAnalyticsService {
          WHERE h.action LIKE 'dispatch.%' OR h.action IN ('reviewed', 'cancelled', 'request.feedback')
        ) combined
        WHERE ($1::text IS NULL OR strpos(lower(combined.action), lower($1)) > 0)
+         AND ($3::timestamptz IS NULL OR (combined.created_at, combined.id) < ($3::timestamptz, $4::text))
        ORDER BY combined.created_at DESC, combined.id DESC
        LIMIT $2`,
-      [cleanAction, limit],
+      [cleanAction, limit + 1, cursor?.ts ?? null, cursor?.id ?? null],
     );
 
+    const rows = res.rows.slice(0, limit);
+    const last = rows.at(-1);
     return {
-      items: res.rows.map(r => ({
+      items: rows.map(r => ({
         id: r.id,
         source: r.source,
         action: r.action,
@@ -467,6 +475,9 @@ export class AdminAnalyticsService {
         targetName: r.target_name,
         createdAt: new Date(r.created_at).toISOString(),
       })),
+      nextCursor: res.rows.length > limit && last
+        ? encodeCompositeCursor(last.cursor_ts ?? last.created_at, String(last.id))
+        : null,
     };
   }
 }

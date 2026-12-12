@@ -4,6 +4,7 @@ import { Actor, requireAdmin, requireRole } from '../auth/auth.service.js';
 import { recordAccessAudit } from '../common/audit.js';
 import { Database } from '../common/database.js';
 import { ApiError } from '../common/errors.js';
+import { DEFAULT_PAGE_SIZE, normalizePageLimit } from '../common/pagination.js';
 import { provinceShortName, vietnamProvinceBounds, vietnamProvinces, VietnamProvince } from '../common/vietnam-regions.js';
 
 const offlineConflictSchema = z.object({
@@ -194,25 +195,43 @@ export async function reportOfflineConflict(db: Database, actor: Actor, input: u
   };
 }
 
-export async function adminListOfflineConflicts(db: Database, actor: Actor, status?: string) {
+export async function adminListOfflineConflicts(
+  db: Database,
+  actor: Actor,
+  status?: string,
+  before?: string,
+  limit?: unknown,
+) {
   requireAdmin(actor, 'requests:read');
   const filterStatus = status === 'resolved' ? 'resolved' : status === 'all' ? null : 'pending';
-  const res = await db.pool.query(
-    `SELECT c.id, c.task_id, c.rescuer_id, c.operation_id, c.action, c.payload,
-       c.client_action_at, c.conflict_reason, c.resolution_status,
-       c.resolved_by, c.resolved_at, c.resolution_note, c.created_at,
-       t.display_name AS rescuer_name, t.phone AS rescuer_phone,
-       r.revision AS current_revision, r.stage AS current_stage
-     FROM offline_conflict_logs c
-     JOIN accounts t ON t.id = c.rescuer_id
-     JOIN relief_requests r ON r.id = c.task_id
-     WHERE ($1::text IS NULL OR c.resolution_status = $1)
-     ORDER BY c.created_at DESC
-     LIMIT 100`,
-    [filterStatus],
-  );
+  const cursor = before?.trim() ? z.string().uuid().parse(before.trim()) : null;
+  const pageSize = normalizePageLimit(limit, DEFAULT_PAGE_SIZE, 50);
+
+  const [countRes, res] = await Promise.all([
+    db.pool.query(
+      `SELECT COUNT(*)::int AS total FROM offline_conflict_logs WHERE ($1::text IS NULL OR resolution_status = $1)`,
+      [filterStatus],
+    ),
+    db.pool.query(
+      `SELECT c.id, c.task_id, c.rescuer_id, c.operation_id, c.action, c.payload,
+         c.client_action_at, c.conflict_reason, c.resolution_status,
+         c.resolved_by, c.resolved_at, c.resolution_note, c.created_at,
+         t.display_name AS rescuer_name, t.phone AS rescuer_phone,
+         r.revision AS current_revision, r.stage AS current_stage
+       FROM offline_conflict_logs c
+       JOIN accounts t ON t.id = c.rescuer_id
+       JOIN relief_requests r ON r.id = c.task_id
+       WHERE ($1::text IS NULL OR c.resolution_status = $1)
+         AND ($2::uuid IS NULL OR (c.created_at, c.id) < (SELECT created_at, id FROM offline_conflict_logs WHERE id = $2))
+       ORDER BY c.created_at DESC, c.id DESC
+       LIMIT $3`,
+      [filterStatus, cursor, pageSize + 1],
+    ),
+  ]);
+
+  const rows = res.rows.slice(0, pageSize);
   return {
-    items: res.rows.map(row => ({
+    items: rows.map(row => ({
       id: row.id,
       taskId: row.task_id,
       rescuerId: row.rescuer_id,
@@ -231,6 +250,8 @@ export async function adminListOfflineConflicts(db: Database, actor: Actor, stat
       currentStage: row.current_stage,
       createdAt: row.created_at,
     })),
+    nextCursor: res.rows.length > pageSize ? String(rows.at(-1).id) : null,
+    total: Number(countRes.rows[0]?.total ?? rows.length),
   };
 }
 

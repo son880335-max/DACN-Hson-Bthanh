@@ -6,6 +6,7 @@ import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../core/widgets/app_button.dart';
 import '../../../core/widgets/app_header.dart';
+import '../../../core/widgets/pagination_bar.dart';
 import '../../../core/widgets/sync_status.dart';
 
 class M20AdminSettingsScreen extends StatefulWidget {
@@ -42,6 +43,13 @@ class _M20AdminSettingsScreenState extends State<M20AdminSettingsScreen> {
   List<Map<String, dynamic>> _audit = [];
   List<Map<String, dynamic>> _smsQueue = [];
   List<Map<String, dynamic>> _offlineConflicts = [];
+  String? _accountsCursor, _auditCursor, _smsCursor, _conflictsCursor;
+  int? _accountsTotal, _smsTotal, _conflictsTotal;
+  int _accountsPage = 1, _auditPage = 1, _smsPage = 1, _conflictsPage = 1;
+  bool _accountsMoreLoading = false,
+      _auditMoreLoading = false,
+      _smsMoreLoading = false,
+      _conflictsMoreLoading = false;
   List<String> _catalogTypes = [];
   List<String> _catalogUrgencies = [];
   String? _auditFilter;
@@ -103,7 +111,7 @@ class _M20AdminSettingsScreenState extends State<M20AdminSettingsScreen> {
   Future<void> _loadSmsData() async {
     try {
       final sms = await reliefRepository.adminGetSmsSettings();
-      final queue = await reliefRepository.adminListSmsQueue();
+      final queuePage = await reliefRepository.adminListSmsQueuePage();
       if (!mounted) return;
       setState(() {
         _smsHourCtrl.text = '${sms['maxPerHour'] ?? 3}';
@@ -111,10 +119,40 @@ class _M20AdminSettingsScreenState extends State<M20AdminSettingsScreen> {
         _smsGatewayCtrl.text = '${sms['gatewayPhone'] ?? ''}';
         _smsRequirePin = sms['requirePin'] != false;
         _smsWebhookEnabled = sms['webhookEnabled'] != false;
-        _smsQueue = queue;
+        _smsQueue = List<Map<String, dynamic>>.from(queuePage['items'] as List);
+        _smsCursor = queuePage['nextCursor']?.toString();
+        _smsTotal = queuePage['total'] as int?;
+        _smsPage = 1;
       });
     } catch (_) {
       // Optional in standalone OTP limit widget tests.
+    }
+  }
+
+  Future<void> _nextSmsPage(int safePage) async {
+    if (safePage * kAppPageSize < _smsQueue.length) {
+      setState(() => _smsPage = safePage + 1);
+      return;
+    }
+    if (_smsMoreLoading || _smsCursor == null) return;
+    setState(() => _smsMoreLoading = true);
+    try {
+      final page = await reliefRepository.adminListSmsQueuePage(
+        before: _smsCursor,
+      );
+      if (!mounted) return;
+      final fetched = List<Map<String, dynamic>>.from(page['items'] as List);
+      setState(() {
+        _smsQueue = [
+          ..._smsQueue,
+          ...fetched.where((e) => !_smsQueue.any((x) => x['id'] == e['id'])),
+        ];
+        _smsCursor = page['nextCursor']?.toString();
+        _smsTotal = (page['total'] as int?) ?? _smsTotal;
+        _smsPage = safePage + 1;
+      });
+    } finally {
+      if (mounted) setState(() => _smsMoreLoading = false);
     }
   }
 
@@ -189,11 +227,46 @@ class _M20AdminSettingsScreenState extends State<M20AdminSettingsScreen> {
 
   Future<void> _loadOfflineConflicts() async {
     try {
-      final list = await reliefRepository.adminListOfflineConflicts();
+      final page = await reliefRepository.adminListOfflineConflictsPage();
       if (!mounted) return;
-      setState(() => _offlineConflicts = list);
+      setState(() {
+        _offlineConflicts =
+            List<Map<String, dynamic>>.from(page['items'] as List);
+        _conflictsCursor = page['nextCursor']?.toString();
+        _conflictsTotal = page['total'] as int?;
+        _conflictsPage = 1;
+      });
     } catch (_) {
       // Optional in standalone widget tests.
+    }
+  }
+
+  Future<void> _nextConflictsPage(int safePage) async {
+    if (safePage * kAppPageSize < _offlineConflicts.length) {
+      setState(() => _conflictsPage = safePage + 1);
+      return;
+    }
+    if (_conflictsMoreLoading || _conflictsCursor == null) return;
+    setState(() => _conflictsMoreLoading = true);
+    try {
+      final page = await reliefRepository.adminListOfflineConflictsPage(
+        before: _conflictsCursor,
+      );
+      if (!mounted) return;
+      final fetched = List<Map<String, dynamic>>.from(page['items'] as List);
+      setState(() {
+        _offlineConflicts = [
+          ..._offlineConflicts,
+          ...fetched.where(
+            (e) => !_offlineConflicts.any((x) => x['id'] == e['id']),
+          ),
+        ];
+        _conflictsCursor = page['nextCursor']?.toString();
+        _conflictsTotal = (page['total'] as int?) ?? _conflictsTotal;
+        _conflictsPage = safePage + 1;
+      });
+    } finally {
+      if (mounted) setState(() => _conflictsMoreLoading = false);
     }
   }
 
@@ -219,24 +292,89 @@ class _M20AdminSettingsScreenState extends State<M20AdminSettingsScreen> {
   Future<void> _loadAccounts() async {
     setState(() => _accountsLoading = true);
     try {
-      final list = await reliefRepository.adminListAccounts(
+      final accPage = await reliefRepository.adminListAccountsPage(
         search: _accountSearchCtrl.text,
       );
       List<Map<String, dynamic>> audit = [];
+      String? auditCursor;
       try {
-        audit = await reliefRepository.adminListAudit(action: _auditFilter);
+        final auditPage = await reliefRepository.adminListAuditPage(
+          action: _auditFilter,
+        );
+        audit = List<Map<String, dynamic>>.from(auditPage['items'] as List);
+        auditCursor = auditPage['nextCursor']?.toString();
       } catch (_) {
         // Admin may lack audit:read permission.
       }
       if (!mounted) return;
       setState(() {
-        _accounts = list;
+        _accounts = List<Map<String, dynamic>>.from(accPage['items'] as List);
+        _accountsCursor = accPage['nextCursor']?.toString();
+        _accountsTotal = accPage['total'] as int?;
+        _accountsPage = 1;
         _audit = audit;
+        _auditCursor = auditCursor;
+        _auditPage = 1;
       });
     } catch (_) {
       // Optional in standalone OTP limit widget tests.
     } finally {
       if (mounted) setState(() => _accountsLoading = false);
+    }
+  }
+
+  Future<void> _nextAccountsPage(int safePage) async {
+    if (safePage * kAppPageSize < _accounts.length) {
+      setState(() => _accountsPage = safePage + 1);
+      return;
+    }
+    if (_accountsMoreLoading || _accountsCursor == null) return;
+    setState(() => _accountsMoreLoading = true);
+    try {
+      final page = await reliefRepository.adminListAccountsPage(
+        search: _accountSearchCtrl.text,
+        before: _accountsCursor,
+      );
+      if (!mounted) return;
+      final fetched = List<Map<String, dynamic>>.from(page['items'] as List);
+      setState(() {
+        _accounts = [
+          ..._accounts,
+          ...fetched.where((e) => !_accounts.any((x) => x['id'] == e['id'])),
+        ];
+        _accountsCursor = page['nextCursor']?.toString();
+        _accountsTotal = (page['total'] as int?) ?? _accountsTotal;
+        _accountsPage = safePage + 1;
+      });
+    } finally {
+      if (mounted) setState(() => _accountsMoreLoading = false);
+    }
+  }
+
+  Future<void> _nextAuditPage(int safePage) async {
+    if (safePage * kAppPageSize < _audit.length) {
+      setState(() => _auditPage = safePage + 1);
+      return;
+    }
+    if (_auditMoreLoading || _auditCursor == null) return;
+    setState(() => _auditMoreLoading = true);
+    try {
+      final page = await reliefRepository.adminListAuditPage(
+        action: _auditFilter,
+        before: _auditCursor,
+      );
+      if (!mounted) return;
+      final fetched = List<Map<String, dynamic>>.from(page['items'] as List);
+      setState(() {
+        _audit = [
+          ..._audit,
+          ...fetched.where((e) => !_audit.any((x) => x['id'] == e['id'])),
+        ];
+        _auditCursor = page['nextCursor']?.toString();
+        _auditPage = safePage + 1;
+      });
+    } finally {
+      if (mounted) setState(() => _auditMoreLoading = false);
     }
   }
 
@@ -478,53 +616,73 @@ class _M20AdminSettingsScreenState extends State<M20AdminSettingsScreen> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            'Hàng chờ SMS cần xử lý kỹ thuật (${_smsQueue.length})',
+                            'Hàng chờ SMS cần xử lý kỹ thuật (${_smsTotal ?? _smsQueue.length})',
                             style: AppTypography.cardTitle,
                           ),
                           const SizedBox(height: 8),
                           if (_smsQueue.isEmpty)
                             Text('Chưa có tin nhắn SMS chờ xử lý.', style: AppTypography.secondary),
-                          for (final item in _smsQueue) ...[
-                            Container(
-                              margin: const EdgeInsets.only(bottom: 10),
-                              padding: const EdgeInsets.all(12),
-                              decoration: BoxDecoration(
-                                color: AppColors.canvas,
-                                borderRadius: BorderRadius.circular(12),
-                                border: Border.all(color: AppColors.borderSubtle),
-                              ),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    '${item['phone']} • ${item['errorCode']}',
-                                    style: AppTypography.cardTitle,
+                          ...() {
+                            final safePage = clampPage(_smsPage, _smsQueue.length);
+                            final pageSms = paginateSlice(_smsQueue, safePage);
+                            return [
+                              for (final item in pageSms) ...[
+                                Container(
+                                  margin: const EdgeInsets.only(bottom: 10),
+                                  padding: const EdgeInsets.all(12),
+                                  decoration: BoxDecoration(
+                                    color: AppColors.canvas,
+                                    borderRadius: BorderRadius.circular(12),
+                                    border: Border.all(color: AppColors.borderSubtle),
                                   ),
-                                  Text('${item['errorReason']}', style: AppTypography.secondary),
-                                  const SizedBox(height: 4),
-                                  Text('Nội dung: ${item['body']}', style: AppTypography.body),
-                                  const SizedBox(height: 8),
-                                  Wrap(
-                                    spacing: 8,
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
                                     children: [
-                                      TextButton(
-                                        onPressed: () => _resolveSms(item, 'create_request'),
-                                        child: const Text('Tạo yêu cầu'),
+                                      Text(
+                                        '${item['phone']} • ${item['errorCode']}',
+                                        style: AppTypography.cardTitle,
                                       ),
-                                      TextButton(
-                                        onPressed: () => _resolveSms(item, 'mark_resolved'),
-                                        child: const Text('Đánh dấu xong'),
-                                      ),
-                                      TextButton(
-                                        onPressed: () => _resolveSms(item, 'reject'),
-                                        child: const Text('Từ chối'),
+                                      Text('${item['errorReason']}', style: AppTypography.secondary),
+                                      const SizedBox(height: 4),
+                                      Text('Nội dung: ${item['body']}', style: AppTypography.body),
+                                      const SizedBox(height: 8),
+                                      Wrap(
+                                        spacing: 8,
+                                        children: [
+                                          TextButton(
+                                            onPressed: () => _resolveSms(item, 'create_request'),
+                                            child: const Text('Tạo yêu cầu'),
+                                          ),
+                                          TextButton(
+                                            onPressed: () => _resolveSms(item, 'mark_resolved'),
+                                            child: const Text('Đánh dấu xong'),
+                                          ),
+                                          TextButton(
+                                            onPressed: () => _resolveSms(item, 'reject'),
+                                            child: const Text('Từ chối'),
+                                          ),
+                                        ],
                                       ),
                                     ],
                                   ),
-                                ],
+                                ),
+                              ],
+                              PaginationBar(
+                                currentPage: safePage,
+                                currentCount: pageSms.length,
+                                totalCount: _smsTotal,
+                                hasPrevious: safePage > 1,
+                                hasNext: hasNextPagedItem(
+                                  safePage,
+                                  _smsQueue.length,
+                                  hasRemoteMore: _smsCursor != null,
+                                ),
+                                loading: _smsMoreLoading,
+                                onPrevious: () => setState(() => _smsPage = safePage - 1),
+                                onNext: () => _nextSmsPage(safePage),
                               ),
-                            ),
-                          ],
+                            ];
+                          }(),
                         ],
                       ),
                     ),
@@ -535,7 +693,7 @@ class _M20AdminSettingsScreenState extends State<M20AdminSettingsScreen> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            'Xung đột đồng bộ ngoại tuyến (${_offlineConflicts.length})',
+                            'Xung đột đồng bộ ngoại tuyến (${_conflictsTotal ?? _offlineConflicts.length})',
                             style: AppTypography.cardTitle,
                           ),
                           const SizedBox(height: 8),
@@ -544,34 +702,54 @@ class _M20AdminSettingsScreenState extends State<M20AdminSettingsScreen> {
                               'Không có xung đột đồng bộ ngoại tuyến chờ đối soát.',
                               style: AppTypography.secondary,
                             ),
-                          for (final item in _offlineConflicts)
-                            Container(
-                              margin: const EdgeInsets.only(bottom: 10),
-                              padding: const EdgeInsets.all(12),
-                              decoration: BoxDecoration(
-                                color: AppColors.canvas,
-                                borderRadius: BorderRadius.circular(12),
-                                border: Border.all(color: AppColors.borderSubtle),
+                          ...() {
+                            final safePage = clampPage(_conflictsPage, _offlineConflicts.length);
+                            final pageConflicts = paginateSlice(_offlineConflicts, safePage);
+                            return [
+                              for (final item in pageConflicts)
+                                Container(
+                                  margin: const EdgeInsets.only(bottom: 10),
+                                  padding: const EdgeInsets.all(12),
+                                  decoration: BoxDecoration(
+                                    color: AppColors.canvas,
+                                    borderRadius: BorderRadius.circular(12),
+                                    border: Border.all(color: AppColors.borderSubtle),
+                                  ),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        '${item['rescuerName'] ?? 'Đội cứu hộ'} • ${item['action']}',
+                                        style: AppTypography.cardTitle,
+                                      ),
+                                      Text(
+                                        'Nhiệm vụ: ${item['taskId']} • ${item['conflictReason']}',
+                                        style: AppTypography.secondary,
+                                      ),
+                                      const SizedBox(height: 6),
+                                      TextButton(
+                                        onPressed: () => _resolveOfflineConflict(item),
+                                        child: const Text('Đánh dấu đã đối soát'),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              PaginationBar(
+                                currentPage: safePage,
+                                currentCount: pageConflicts.length,
+                                totalCount: _conflictsTotal,
+                                hasPrevious: safePage > 1,
+                                hasNext: hasNextPagedItem(
+                                  safePage,
+                                  _offlineConflicts.length,
+                                  hasRemoteMore: _conflictsCursor != null,
+                                ),
+                                loading: _conflictsMoreLoading,
+                                onPrevious: () => setState(() => _conflictsPage = safePage - 1),
+                                onNext: () => _nextConflictsPage(safePage),
                               ),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    '${item['rescuerName'] ?? 'Đội cứu hộ'} • ${item['action']}',
-                                    style: AppTypography.cardTitle,
-                                  ),
-                                  Text(
-                                    'Nhiệm vụ: ${item['taskId']} • ${item['conflictReason']}',
-                                    style: AppTypography.secondary,
-                                  ),
-                                  const SizedBox(height: 6),
-                                  TextButton(
-                                    onPressed: () => _resolveOfflineConflict(item),
-                                    child: const Text('Đánh dấu đã đối soát'),
-                                  ),
-                                ],
-                              ),
-                            ),
+                            ];
+                          }(),
                         ],
                       ),
                     ),
@@ -602,29 +780,49 @@ class _M20AdminSettingsScreenState extends State<M20AdminSettingsScreen> {
                           ),
                           if (_accountsLoading) const LinearProgressIndicator(),
                           const SizedBox(height: 8),
-                          for (final acc in _accounts)
-                            ListTile(
-                              contentPadding: EdgeInsets.zero,
-                              title: Text('${acc['displayName']} (${acc['role']})'),
-                              subtitle: Text(
-                                '${acc['phone']} • ${acc['locked'] == true ? 'Đang khóa' : 'Hoạt động'}'
-                                '${acc['role'] == 'admin' ? '\nQuyền: ${(acc['permissions'] as List? ?? []).length} mục' : ''}',
-                              ),
-                              trailing: Wrap(
-                                spacing: 4,
-                                children: [
-                                  if (acc['role'] == 'admin')
-                                    TextButton(
-                                      onPressed: () => _editPermissions(acc),
-                                      child: const Text('Phân quyền'),
-                                    ),
-                                  TextButton(
-                                    onPressed: () => _toggleLock(acc),
-                                    child: Text(acc['locked'] == true ? 'Mở khóa' : 'Khóa'),
+                          ...() {
+                            final safePage = clampPage(_accountsPage, _accounts.length);
+                            final pageAccs = paginateSlice(_accounts, safePage);
+                            return [
+                              for (final acc in pageAccs)
+                                ListTile(
+                                  contentPadding: EdgeInsets.zero,
+                                  title: Text('${acc['displayName']} (${acc['role']})'),
+                                  subtitle: Text(
+                                    '${acc['phone']} • ${acc['locked'] == true ? 'Đang khóa' : 'Hoạt động'}'
+                                    '${acc['role'] == 'admin' ? '\nQuyền: ${(acc['permissions'] as List? ?? []).length} mục' : ''}',
                                   ),
-                                ],
+                                  trailing: Wrap(
+                                    spacing: 4,
+                                    children: [
+                                      if (acc['role'] == 'admin')
+                                        TextButton(
+                                          onPressed: () => _editPermissions(acc),
+                                          child: const Text('Phân quyền'),
+                                        ),
+                                      TextButton(
+                                        onPressed: () => _toggleLock(acc),
+                                        child: Text(acc['locked'] == true ? 'Mở khóa' : 'Khóa'),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              PaginationBar(
+                                currentPage: safePage,
+                                currentCount: pageAccs.length,
+                                totalCount: _accountsTotal,
+                                hasPrevious: safePage > 1,
+                                hasNext: hasNextPagedItem(
+                                  safePage,
+                                  _accounts.length,
+                                  hasRemoteMore: _accountsCursor != null,
+                                ),
+                                loading: _accountsMoreLoading,
+                                onPrevious: () => setState(() => _accountsPage = safePage - 1),
+                                onNext: () => _nextAccountsPage(safePage),
                               ),
-                            ),
+                            ];
+                          }(),
                         ],
                       ),
                     ),
@@ -771,15 +969,35 @@ class _M20AdminSettingsScreenState extends State<M20AdminSettingsScreen> {
                           if (_audit.isEmpty)
                             Text('Chưa có nhật ký phù hợp.', style: AppTypography.secondary)
                           else
-                            for (final log in _audit.take(25))
-                              Padding(
-                                padding: const EdgeInsets.only(bottom: 8),
-                                child: Text(
-                                  '${log['actorName'] ?? 'Hệ thống'} • ${log['action']} → ${log['targetName']}'
-                                  '${(log['reason'] ?? '').toString().isNotEmpty ? ' (${log['reason']})' : ''}',
-                                  style: AppTypography.secondary,
+                            ...() {
+                              final safePage = clampPage(_auditPage, _audit.length);
+                              final pageAudit = paginateSlice(_audit, safePage);
+                              return [
+                                for (final log in pageAudit)
+                                  Padding(
+                                    padding: const EdgeInsets.only(bottom: 8),
+                                    child: Text(
+                                      '${log['actorName'] ?? 'Hệ thống'} • ${log['action']} → ${log['targetName']}'
+                                      '${(log['reason'] ?? '').toString().isNotEmpty ? ' (${log['reason']})' : ''}',
+                                      style: AppTypography.secondary,
+                                    ),
+                                  ),
+                                PaginationBar(
+                                  currentPage: safePage,
+                                  currentCount: pageAudit.length,
+                                  hasPrevious: safePage > 1,
+                                  hasNext: hasNextPagedItem(
+                                    safePage,
+                                    _audit.length,
+                                    hasRemoteMore: _auditCursor != null,
+                                  ),
+                                  loading: _auditMoreLoading,
+                                  onPrevious: () =>
+                                      setState(() => _auditPage = safePage - 1),
+                                  onNext: () => _nextAuditPage(safePage),
                                 ),
-                              ),
+                              ];
+                            }(),
                         ],
                       ),
                     ),
