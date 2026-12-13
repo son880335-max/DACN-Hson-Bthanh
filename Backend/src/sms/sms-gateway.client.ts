@@ -1,4 +1,5 @@
 import { ApiError } from '../common/errors.js';
+import { assertPublicDestination, DnsLookupFn } from './ssrf-guard.js';
 
 export interface SmsGatewayOptions {
   apiUrl: string;
@@ -7,6 +8,8 @@ export interface SmsGatewayOptions {
   simNumber?: number;
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
+  enforcePublicHost?: boolean;
+  dnsLookupImpl?: DnsLookupFn;
 }
 
 /**
@@ -24,6 +27,10 @@ export class AndroidSmsGatewayClient {
   }
 
   async sendSms(phone: string, text: string): Promise<void> {
+    if (this.options.enforcePublicHost) {
+      await assertPublicDestination(this.options.apiUrl, this.options.dnsLookupImpl);
+    }
+
     const authToken = Buffer.from(
       `${this.options.username}:${this.options.password}`,
       'utf8'
@@ -46,6 +53,7 @@ export class AndroidSmsGatewayClient {
           Authorization: `Basic ${authToken}`,
         },
         body: JSON.stringify(payload),
+        redirect: 'error',
         signal: AbortSignal.timeout(this.timeoutMs),
       });
     } catch {

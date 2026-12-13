@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import sharp from 'sharp';
 import { z } from 'zod';
-import { Actor } from '../auth/auth.service.js';
+import { Actor, requireAdmin } from '../auth/auth.service.js';
 import { AppConfig } from '../common/config.js';
 import { Database } from '../common/database.js';
 import { ApiError } from '../common/errors.js';
@@ -21,13 +21,23 @@ export class EvidenceService {
   constructor(private readonly db: Database, private readonly operations: Operations,
     private readonly requests: RequestsService, private readonly storage: ObjectStorage, private readonly config: AppConfig) {}
   async upload(actor: Actor, bytes: Buffer, metadata: unknown) {
-    if (actor.role !== 'citizen' && actor.role !== 'rescue') {
+    if (actor.role === 'admin') {
+      requireAdmin(actor, 'requests:review');
+    } else if (actor.role !== 'citizen' && actor.role !== 'rescue') {
       throw new ApiError(403, 'FORBIDDEN', 'Bạn không có quyền thực hiện thao tác này.');
     }
     const data = metadataSchema.parse(metadata);
-    const kind = actor.role === 'rescue'
-      ? (data.kind === 'hazard' ? 'hazard' : 'completion')
-      : 'request';
+    let kind: 'request' | 'completion' | 'hazard';
+    if (actor.role === 'admin') {
+      if (data.kind !== 'hazard') {
+        throw new ApiError(403, 'FORBIDDEN', 'Quản trị viên chỉ được tải ảnh cảnh báo vùng ngập.');
+      }
+      kind = 'hazard';
+    } else if (actor.role === 'rescue') {
+      kind = data.kind === 'hazard' ? 'hazard' : 'completion';
+    } else {
+      kind = 'request';
+    }
     if (!bytes.length || bytes.length > this.config.MAX_IMAGE_BYTES) {
       throw new ApiError(413, 'IMAGE_TOO_LARGE', 'Ảnh vượt giới hạn xử lý. Bạn có thể gửi yêu cầu không có ảnh.');
     }

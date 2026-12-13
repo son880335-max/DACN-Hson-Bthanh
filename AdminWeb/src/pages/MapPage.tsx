@@ -115,7 +115,8 @@ export function MapPage() {
         setOverview(ov);
         setHazards(hz.items);
         setNextCursor(hz.nextCursor);
-        setTotal(hz.total ?? null);
+        if (hz.total !== undefined) setTotal(hz.total);
+        else if (!before) setTotal(null);
         if (stackOverride) setCursorStack(stackOverride);
       } catch (err) {
         setError(err instanceof ApiClientError ? err.message : 'Chưa tải được dữ liệu bản đồ.');

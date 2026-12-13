@@ -16,6 +16,7 @@ RUN npm ci --omit=dev && mkdir -p /app/.local/media && chown -R node:node /app/.
 COPY --from=build /app/dist/src ./dist/src
 COPY --from=build /app/dist/scripts/migrate.js ./dist/scripts/migrate.js
 COPY --from=build /app/dist/scripts/seed-admin.js ./dist/scripts/seed-admin.js
+COPY --from=build /app/dist/scripts/maintenance.js ./dist/scripts/maintenance.js
 COPY migrations ./migrations
 USER node
 EXPOSE 3000

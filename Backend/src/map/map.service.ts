@@ -222,12 +222,14 @@ export class MapService {
     const province = opts?.province?.trim() || null;
 
     const [countRes, result] = await Promise.all([
-      this.db.pool.query(
-        `SELECT COUNT(*)::int AS total FROM flood_hazards
-         WHERE ($1::boolean = true OR active = true)
-           AND ($2::text IS NULL OR province = '' OR province = $2)`,
-        [showAll, province]
-      ),
+      cursor === null
+        ? this.db.pool.query(
+            `SELECT COUNT(*)::int AS total FROM flood_hazards
+             WHERE ($1::boolean = true OR active = true)
+               AND ($2::text IS NULL OR province = '' OR province = $2)`,
+            [showAll, province]
+          )
+        : Promise.resolve(null),
       this.db.pool.query(
         `SELECT * FROM flood_hazards
          WHERE ($1::boolean = true OR active = true)
@@ -243,7 +245,7 @@ export class MapService {
     return {
       items: rows.map(r => this.formatHazard(r)),
       nextCursor: result.rows.length > pageSize ? String(rows.at(-1).id) : null,
-      total: Number(countRes.rows[0]?.total ?? rows.length),
+      ...(countRes ? { total: Number(countRes.rows[0]?.total ?? rows.length) } : {}),
     };
   }
 
@@ -287,16 +289,25 @@ export class MapService {
         const alertMessage = `Cảnh báo nguy hiểm${areaSuffix} - ${resolvedTitle}${detailSuffix}`.slice(0, 500);
         const inserted = await sql.query(
           `INSERT INTO notices(account_id, request_id, kind, message)
-           SELECT id, NULL, 'flood_alert', $1
-           FROM accounts
-           WHERE role = 'citizen'
-             AND locked_at IS NULL
-             AND deleted_at IS NULL
-             AND phone_verified_at IS NOT NULL
-           ORDER BY created_at DESC
+           SELECT a.id, NULL, 'flood_alert', $1
+           FROM accounts a
+           WHERE a.role = 'citizen'
+             AND a.locked_at IS NULL
+             AND a.deleted_at IS NULL
+             AND a.phone_verified_at IS NOT NULL
+             AND COALESCE((a.notification_preferences->>'floodAlerts')::boolean, true) = true
+           ORDER BY
+             CASE WHEN EXISTS (
+               SELECT 1 FROM relief_requests r
+               WHERE r.owner_id = a.id
+                 AND r.stage IN ('waiting', 'accepted')
+                 AND r.latitude BETWEEN $2 - 0.5 AND $2 + 0.5
+                 AND r.longitude BETWEEN $3 - 0.5 AND $3 + 0.5
+             ) THEN 0 ELSE 1 END ASC,
+             a.created_at DESC
            LIMIT 5000
            RETURNING account_id`,
-          [alertMessage]
+          [alertMessage, data.latitude, data.longitude]
         );
         alertPush = {
           accountIds: inserted.rows.map(r => String(r.account_id)),

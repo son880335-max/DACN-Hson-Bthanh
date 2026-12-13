@@ -1,13 +1,15 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { GetObjectCommand, PutObjectCommand, DeleteObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { AppConfig } from '../common/config.js';
 import { ApiError } from '../common/errors.js';
 
-export const MAX_TEAM_DOCUMENT_BYTES = 50 * 1024 * 1024; // 50 MB
+export const MAX_TEAM_DOCUMENT_BYTES = 15 * 1024 * 1024; // 15 MB
 
 export interface DocumentUploadResult {
   mimeType: 'application/pdf' | 'image/jpeg' | 'image/png';
@@ -59,6 +61,72 @@ export function detectDocumentMagic(head: Buffer): { mimeType: 'application/pdf'
   return null;
 }
 
+async function spoolDocumentToFile(
+  stream: Readable,
+  destinationPath: string,
+  maxBytes: number,
+): Promise<{
+  mimeType: 'application/pdf' | 'image/jpeg' | 'image/png';
+  ext: 'pdf' | 'jpg' | 'png';
+  sha256Hex: string;
+  sha256Base64: string;
+  byteLength: number;
+}> {
+  const hash = createHash('sha256');
+  let byteLength = 0;
+  let detected: ReturnType<typeof detectDocumentMagic> = null;
+  let headBuf = Buffer.alloc(0);
+  const limitMb = Math.max(1, Math.round(maxBytes / (1024 * 1024)));
+
+  const validator = new Transform({
+    transform(chunk: Buffer, _enc, cb) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      byteLength += buf.length;
+      if (byteLength > maxBytes) {
+        cb(new ApiError(413, 'DOCUMENT_TOO_LARGE', `Tệp minh chứng vượt quá giới hạn ${limitMb} MB.`));
+        return;
+      }
+      if (!detected) {
+        headBuf = Buffer.concat([headBuf, buf]);
+        if (headBuf.length >= 8) {
+          detected = detectDocumentMagic(headBuf);
+          if (!detected) {
+            cb(new ApiError(422, 'UNSUPPORTED_DOCUMENT_FORMAT', 'Chỉ chấp nhận tệp PDF, JPEG hoặc PNG hợp lệ.'));
+            return;
+          }
+          headBuf = Buffer.alloc(0);
+        }
+      }
+      hash.update(buf);
+      cb(null, buf);
+    },
+    flush(cb) {
+      if (byteLength === 0) {
+        cb(new ApiError(422, 'INVALID_DOCUMENT', 'Tệp tải lên đang trống.'));
+        return;
+      }
+      if (!detected) {
+        detected = detectDocumentMagic(headBuf);
+      }
+      if (!detected) {
+        cb(new ApiError(422, 'UNSUPPORTED_DOCUMENT_FORMAT', 'Chỉ chấp nhận tệp PDF, JPEG hoặc PNG hợp lệ.'));
+        return;
+      }
+      cb();
+    },
+  });
+
+  await pipeline(stream, validator, createWriteStream(destinationPath, { flags: 'wx', mode: 0o600 }));
+  const digest = hash.digest();
+  return {
+    mimeType: detected!.mimeType,
+    ext: detected!.ext,
+    sha256Hex: digest.toString('hex'),
+    sha256Base64: digest.toString('base64'),
+    byteLength,
+  };
+}
+
 export class LocalObjectStorage implements ObjectStorage {
   constructor(private readonly root: string) {}
   async put(key: string, bytes: Buffer) {
@@ -79,58 +147,17 @@ export class LocalObjectStorage implements ObjectStorage {
     const docsDir = resolve(this.root, 'docs');
     await mkdir(docsDir, { recursive: true });
     const temporary = resolve(docsDir, `${randomUUID()}.upload`);
-    const hash = createHash('sha256');
-    let byteLength = 0;
-    let detected: ReturnType<typeof detectDocumentMagic> = null;
-    let headBuf = Buffer.alloc(0);
-
-    const validator = new Transform({
-      transform(chunk: Buffer, _enc, cb) {
-        byteLength += chunk.length;
-        if (byteLength > maxBytes) {
-          cb(new ApiError(413, 'DOCUMENT_TOO_LARGE', 'Tệp minh chứng vượt quá giới hạn 50 MB.'));
-          return;
-        }
-        if (!detected) {
-          headBuf = Buffer.concat([headBuf, chunk]);
-          if (headBuf.length >= 8) {
-            detected = detectDocumentMagic(headBuf);
-            if (!detected) {
-              cb(new ApiError(422, 'UNSUPPORTED_DOCUMENT_FORMAT', 'Chỉ chấp nhận tệp PDF, JPEG hoặc PNG hợp lệ.'));
-              return;
-            }
-          }
-        }
-        hash.update(chunk);
-        cb(null, chunk);
-      },
-      flush(cb) {
-        if (byteLength === 0) {
-          cb(new ApiError(422, 'INVALID_DOCUMENT', 'Tệp tải lên đang trống.'));
-          return;
-        }
-        if (!detected) {
-          detected = detectDocumentMagic(headBuf);
-        }
-        if (!detected) {
-          cb(new ApiError(422, 'UNSUPPORTED_DOCUMENT_FORMAT', 'Chỉ chấp nhận tệp PDF, JPEG hoặc PNG hợp lệ.'));
-          return;
-        }
-        cb();
-      },
-    });
-
     try {
-      await pipeline(stream, validator, createWriteStream(temporary, { flags: 'wx', mode: 0o600 }));
-      const key = validDocumentKey(`docs/${id}.${detected!.ext}`);
+      const spooled = await spoolDocumentToFile(stream, temporary, maxBytes);
+      const key = validDocumentKey(`docs/${id}.${spooled.ext}`);
       const target = resolve(this.root, key);
       await mkdir(dirname(target), { recursive: true });
       await rename(temporary, target);
       return {
-        mimeType: detected!.mimeType,
-        ext: detected!.ext,
-        sha256: hash.digest('hex'),
-        byteLength,
+        mimeType: spooled.mimeType,
+        ext: spooled.ext,
+        sha256: spooled.sha256Hex,
+        byteLength: spooled.byteLength,
         storageKey: key,
       };
     } catch (error) {
@@ -165,34 +192,34 @@ export class S3ObjectStorage implements ObjectStorage {
     await this.client.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: validKey(key) })).catch(() => undefined);
   }
   async putDocumentStream(id: string, stream: Readable, maxBytes = MAX_TEAM_DOCUMENT_BYTES): Promise<DocumentUploadResult> {
-    const chunks: Buffer[] = [];
-    let total = 0;
-    for await (const chunk of stream) {
-      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-      total += buf.length;
-      if (total > maxBytes) throw new ApiError(413, 'DOCUMENT_TOO_LARGE', 'Tệp minh chứng vượt quá giới hạn 50 MB.');
-      chunks.push(buf);
+    const temporary = join(tmpdir(), `dacn-s3-doc-${randomUUID()}.upload`);
+    try {
+      const spooled = await spoolDocumentToFile(stream, temporary, maxBytes);
+      const key = validDocumentKey(`docs/${id}.${spooled.ext}`);
+      const readStream = createReadStream(temporary);
+      try {
+        await this.client.send(new PutObjectCommand({
+          Bucket: this.bucket,
+          Key: key,
+          Body: readStream,
+          ContentLength: spooled.byteLength,
+          ContentType: spooled.mimeType,
+          ServerSideEncryption: 'AES256',
+          ChecksumSHA256: spooled.sha256Base64,
+        }));
+      } finally {
+        readStream.destroy();
+      }
+      return {
+        mimeType: spooled.mimeType,
+        ext: spooled.ext,
+        sha256: spooled.sha256Hex,
+        byteLength: spooled.byteLength,
+        storageKey: key,
+      };
+    } finally {
+      await unlink(temporary).catch(() => undefined);
     }
-    if (total === 0) throw new ApiError(422, 'INVALID_DOCUMENT', 'Tệp tải lên đang trống.');
-    const body = Buffer.concat(chunks);
-    const detected = detectDocumentMagic(body);
-    if (!detected) throw new ApiError(422, 'UNSUPPORTED_DOCUMENT_FORMAT', 'Chỉ chấp nhận tệp PDF, JPEG hoặc PNG hợp lệ.');
-    const key = validDocumentKey(`docs/${id}.${detected.ext}`);
-    await this.client.send(new PutObjectCommand({
-      Bucket: this.bucket,
-      Key: key,
-      Body: body,
-      ContentType: detected.mimeType,
-      ServerSideEncryption: 'AES256',
-      ChecksumSHA256: createHash('sha256').update(body).digest('base64'),
-    }));
-    return {
-      mimeType: detected.mimeType,
-      ext: detected.ext,
-      sha256: createHash('sha256').update(body).digest('hex'),
-      byteLength: total,
-      storageKey: key,
-    };
   }
   async getDocumentBytes(key: string) {
     const object = await this.client.send(new GetObjectCommand({ Bucket: this.bucket, Key: validDocumentKey(key) }));
@@ -202,4 +229,23 @@ export class S3ObjectStorage implements ObjectStorage {
   async deleteDocument(key: string): Promise<void> {
     await this.client.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: validDocumentKey(key) })).catch(() => undefined);
   }
+}
+
+export function createDefaultStorage(config: AppConfig, env: NodeJS.ProcessEnv = process.env): ObjectStorage {
+  if (env.STORAGE_BACKEND === 's3') {
+    if (!env.S3_BUCKET || !env.AWS_REGION) throw new Error('S3_BUCKET and AWS_REGION are required');
+    if (env.S3_ENDPOINT && !env.S3_ENDPOINT.startsWith('https://')) throw new Error('S3 endpoint requires HTTPS');
+    return new S3ObjectStorage(
+      new S3Client({
+        region: env.AWS_REGION,
+        endpoint: env.S3_ENDPOINT,
+        forcePathStyle: Boolean(env.S3_ENDPOINT),
+      }),
+      env.S3_BUCKET,
+    );
+  }
+  if (config.NODE_ENV === 'production' && env.MEDIA_PERSISTENT_VOLUME !== 'true') {
+    throw new Error('Production local media requires an explicitly configured persistent volume, or STORAGE_BACKEND=s3');
+  }
+  return new LocalObjectStorage(config.mediaDirectory);
 }

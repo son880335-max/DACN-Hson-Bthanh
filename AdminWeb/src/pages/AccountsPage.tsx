@@ -93,7 +93,8 @@ export function AccountsPage() {
         });
         setItems(res.items);
         setNextCursor(res.nextCursor);
-        setTotal(res.total ?? null);
+        if (res.total !== undefined) setTotal(res.total);
+        else if (!before) setTotal(null);
         if (stackOverride) setCursorStack(stackOverride);
       } catch (err) {
         setError(err instanceof ApiClientError ? err.message : 'Chưa tải được danh sách tài khoản.');

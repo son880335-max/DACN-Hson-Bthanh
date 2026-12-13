@@ -103,6 +103,15 @@ export function dispatchController(db: Database, auth: AuthService, operations: 
 
       const provBounds = f.province ? vietnamProvinceBounds[f.province] : null;
       const provShort = f.province ? provinceShortName(f.province) : null;
+      const hasRadiusBox = f.lat !== undefined && f.lon !== undefined && f.km !== undefined;
+      const latDelta = hasRadiusBox ? f.km! / 111.0 + 0.02 : null;
+      const lonDelta = hasRadiusBox
+        ? f.km! / (111.0 * Math.max(0.1, Math.cos((f.lat! * Math.PI) / 180))) + 0.02
+        : null;
+      const minBoxLat = hasRadiusBox ? Math.max(-90, f.lat! - latDelta!) : null;
+      const maxBoxLat = hasRadiusBox ? Math.min(90, f.lat! + latDelta!) : null;
+      const minBoxLon = hasRadiusBox ? Math.max(-180, f.lon! - lonDelta!) : null;
+      const maxBoxLon = hasRadiusBox ? Math.min(180, f.lon! + lonDelta!) : null;
       const pageSize = f.limit ?? DEFAULT_PAGE_SIZE;
       const result=await db.pool.query(`
         WITH visible AS (${projection}, LATERAL (SELECT ${distance} AS km) d
@@ -130,6 +139,10 @@ export function dispatchController(db: Database, auth: AuthService, operations: 
           ELSE true END
          AND ($4::text IS NULL OR (r.data->'types') ? $4)
          AND ($5::text IS NULL OR r.data->>'urgency'=$5)
+         AND ($17::double precision IS NULL OR (
+           r.latitude BETWEEN $17::double precision AND $18::double precision
+           AND r.longitude BETWEEN $19::double precision AND $20::double precision
+         ))
          AND ($8::double precision IS NULL OR d.km <= $8)
          AND ($11::text IS NULL OR (
            (r.latitude BETWEEN $12::double precision AND $13::double precision
@@ -149,6 +162,7 @@ export function dispatchController(db: Database, auth: AuthService, operations: 
           f.mode,actor.id,f.before??null,f.type??null,f.urgency??null,f.lat??null,f.lon??null,f.km??null,f.status??null,f.search||null,
           provShort, provBounds?.minLat ?? null, provBounds?.maxLat ?? null, provBounds?.minLon ?? null, provBounds?.maxLon ?? null,
           pageSize + 1,
+          minBoxLat, maxBoxLat, minBoxLon, maxBoxLon,
         ]);
       const rows=result.rows.slice(0,pageSize);
       return {items:rows.map(r=>card(r,f.mode==='waiting',f.mode==='history')),nextCursor:result.rows.length>pageSize?rows.at(-1).id:null};

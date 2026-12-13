@@ -15,11 +15,14 @@ const envSchema = z.object({
   CORS_ORIGINS: z.string().default(''),
   MEDIA_DIRECTORY: z.string().default('.local/media'),
   SESSION_HOURS: z.coerce.number().int().min(1).max(720).default(12),
+  ADMIN_SESSION_HOURS: z.coerce.number().int().min(1).max(24).default(4),
+  ADMIN_IDLE_TIMEOUT_MINUTES: z.coerce.number().int().min(5).max(240).default(60),
   MAX_IMAGE_BYTES: z.coerce.number().int().positive().default(8 * 1024 * 1024),
   MAX_IMAGE_PIXELS: z.coerce.number().int().positive().default(20_000_000),
   MAX_EVIDENCE_LINKS: z.coerce.number().int().min(1).max(100).default(20),
   LOGIN_ATTEMPTS_PER_MINUTE: z.coerce.number().int().positive().default(10),
   OPERATION_RETENTION_DAYS: z.coerce.number().int().positive().default(30),
+  MAINTENANCE_INTERVAL_HOURS: z.coerce.number().int().min(0).max(168).default(6),
   JWT_SECRET: z.string().default(''),
   SETTINGS_ENCRYPTION_KEY: z.string().default(''),
   DB_ALLOW_INSECURE: booleanFlag(false),
@@ -39,6 +42,7 @@ const envSchema = z.object({
   MAP_PACK_BASE_URL: z.string().trim().default(''),
   SMS_WEBHOOK_MODE: z.enum(['none', 'simulator', 'webhook']).default('none'),
   SMS_WEBHOOK_SECRET: z.string().default(''),
+  SMS_WEBHOOK_ALLOW_STATIC_SECRET: booleanFlag(false),
   SMS_GATEWAY_PHONE: z.string().trim().default(''),
 });
 

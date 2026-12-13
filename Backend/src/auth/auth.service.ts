@@ -54,6 +54,7 @@ export class AuthService {
   private readonly dummyHash = hash(randomBytes(32).toString('hex'), passwordOptions);
   readonly pairFailures = new BoundedRateMap();
   readonly phoneFailures = new BoundedRateMap();
+  private readonly adminLastSeen = new Map<string, number>();
   constructor(
     private readonly db: Database,
     private readonly config: AppConfig,
@@ -134,8 +135,15 @@ export class AuthService {
       );
     }
     const token = randomBytes(32).toString('base64url');
-    const expiresAt = new Date(Date.now() + this.config.SESSION_HOURS * 3600_000);
-    await this.db.pool.query('INSERT INTO sessions(token_hash,account_id,expires_at) VALUES($1,$2,$3)', [tokenHash(token), row.id, expiresAt]);
+    const sessionHours = row.role === 'admin'
+      ? Math.min(this.config.SESSION_HOURS, this.config.ADMIN_SESSION_HOURS)
+      : this.config.SESSION_HOURS;
+    const expiresAt = new Date(Date.now() + sessionHours * 3600_000);
+    const hashValue = tokenHash(token);
+    await this.db.pool.query('INSERT INTO sessions(token_hash,account_id,expires_at) VALUES($1,$2,$3)', [hashValue, row.id, expiresAt]);
+    if (row.role === 'admin') {
+      this.touchAdminSession(hashValue, Date.now());
+    }
     return { token, expiresAt: expiresAt.toISOString(), account: this.actor(row) };
   }
   async register(input: unknown, ip = '127.0.0.1') {
@@ -496,16 +504,44 @@ export class AuthService {
     );
     return this.actor(result.rows[0]);
   }
+  private touchAdminSession(hashValue: string, nowMs: number) {
+    if (this.adminLastSeen.size >= 5000) {
+      const cutoff = nowMs - this.config.ADMIN_IDLE_TIMEOUT_MINUTES * 60_000;
+      for (const [k, ts] of this.adminLastSeen.entries()) {
+        if (ts < cutoff) this.adminLastSeen.delete(k);
+      }
+      if (this.adminLastSeen.size >= 5000) {
+        const oldest = this.adminLastSeen.keys().next().value;
+        if (oldest !== undefined) this.adminLastSeen.delete(oldest);
+      }
+    }
+    this.adminLastSeen.set(hashValue, nowMs);
+  }
   async authenticate(authorization?: string, options?: { allowUnapprovedTeam?: boolean }): Promise<Actor> {
     const match = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(authorization ?? '');
     if (!match?.[1]) throw new ApiError(401, 'UNAUTHENTICATED', 'Hãy đăng nhập để tiếp tục.');
+    const hashValue = tokenHash(match[1]);
     const result = await this.db.pool.query(`SELECT a.* FROM accounts a JOIN sessions s ON s.account_id=a.id
-      WHERE s.token_hash=$1 AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp() AND a.locked_at IS NULL AND a.deleted_at IS NULL`, [tokenHash(match[1])]);
+      WHERE s.token_hash=$1 AND s.revoked_at IS NULL AND s.expires_at>clock_timestamp() AND a.locked_at IS NULL AND a.deleted_at IS NULL`, [hashValue]);
     const row = result.rows[0];
     if (!row || (this.config.NODE_ENV === 'production' && row.is_test_account)) {
       throw new ApiError(401, 'SESSION_EXPIRED', 'Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại.');
     }
     const actor = this.actor(row);
+    if (actor.role === 'admin') {
+      const nowMs = Date.now();
+      const idleLimitMs = this.config.ADMIN_IDLE_TIMEOUT_MINUTES * 60_000;
+      const lastSeen = this.adminLastSeen.get(hashValue);
+      if (lastSeen !== undefined && nowMs - lastSeen > idleLimitMs) {
+        this.adminLastSeen.delete(hashValue);
+        await this.db.pool.query(
+          'UPDATE sessions SET revoked_at=clock_timestamp() WHERE token_hash=$1 AND revoked_at IS NULL',
+          [hashValue],
+        );
+        throw new ApiError(401, 'SESSION_EXPIRED', 'Phiên quản trị đã hết hạn do không hoạt động. Hãy đăng nhập lại.');
+      }
+      this.touchAdminSession(hashValue, nowMs);
+    }
     if (!actor.verified) throw new ApiError(403, 'PHONE_NOT_VERIFIED', 'Tài khoản chưa được xác minh.');
     if (actor.role === 'rescue' && !actor.teamApproved && !options?.allowUnapprovedTeam) {
       throw new ApiError(403, 'TEAM_NOT_APPROVED', 'Đội chưa đủ quyền hoạt động.');
@@ -514,7 +550,9 @@ export class AuthService {
   }
   async logout(authorization: string) {
     const token = authorization.slice(7);
-    await this.db.pool.query('UPDATE sessions SET revoked_at=clock_timestamp() WHERE token_hash=$1 AND revoked_at IS NULL', [tokenHash(token)]);
+    const hashValue = tokenHash(token);
+    this.adminLastSeen.delete(hashValue);
+    await this.db.pool.query('UPDATE sessions SET revoked_at=clock_timestamp() WHERE token_hash=$1 AND revoked_at IS NULL', [hashValue]);
   }
   async recordConsent(actor: Actor, body: unknown) {
     const parsed = z.object({

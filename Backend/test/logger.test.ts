@@ -59,15 +59,14 @@ test('Fastify request logger serializes req without query string and excludes la
 
     assert.equal(response.statusCode, 200, response.body);
 
-    const logOutput = capturedLogs.join('\n');
-    assert.ok(logOutput.length > 0, 'Logger should have recorded request logs');
+    const logLines = capturedLogs.flatMap(chunk => chunk.split(/\r?\n/)).filter(Boolean);
+    assert.ok(logLines.length > 0, 'Logger should have recorded request logs');
 
     // Find the req log
-    const reqLogs = capturedLogs
-      .map(line => {
-        try { return JSON.parse(line); } catch { return null; }
-      })
-      .filter(entry => entry && entry.req);
+    const parsedLogs = logLines.map(line => {
+      try { return JSON.parse(line); } catch { return null; }
+    });
+    const reqLogs = parsedLogs.filter(entry => entry && entry.req);
 
     assert.ok(reqLogs.length > 0, 'Should have logged req object');
     for (const entry of reqLogs) {
@@ -76,10 +75,24 @@ test('Fastify request logger serializes req without query string and excludes la
       assert.ok(entry.req.id, 'Must contain req id');
     }
 
+    const sanitizedLogs = logLines
+      .map(line => {
+        try {
+          const parsed = JSON.parse(line);
+          delete parsed.responseTime;
+          delete parsed.time;
+          delete parsed.pid;
+          return JSON.stringify(parsed);
+        } catch {
+          return line;
+        }
+      })
+      .join('\n');
+
     // Verify coordinates and query parameters are NOT in any logged line
-    assert.ok(!logOutput.includes('10.5'), 'Must not log lat coordinate 10.5');
-    assert.ok(!logOutput.includes('106.5'), 'Must not log lon coordinate 106.5');
-    assert.ok(!logOutput.includes('lat='), 'Must not log query string lat=');
+    assert.ok(!sanitizedLogs.includes('10.5'), 'Must not log lat coordinate 10.5');
+    assert.ok(!sanitizedLogs.includes('106.5'), 'Must not log lon coordinate 106.5');
+    assert.ok(!sanitizedLogs.includes('lat='), 'Must not log query string lat=');
   } finally {
     process.stdout.write = originalWrite;
     await app?.close();

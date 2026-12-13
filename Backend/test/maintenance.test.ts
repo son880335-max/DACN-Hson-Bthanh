@@ -13,6 +13,9 @@ test('runMaintenance dry-run counts items, and live run deletes aged sessions, r
         if (sql.includes('SELECT count(*)::int AS count FROM sessions')) {
           return { rows: [{ count: 3 }] };
         }
+        if (sql.includes('SELECT count(*)::int AS count FROM otp_challenges')) {
+          return { rows: [{ count: 6 }] };
+        }
         if (sql.includes('SELECT count(*)::int AS count FROM operation_receipts')) {
           return { rows: [{ count: 5 }] };
         }
@@ -27,6 +30,9 @@ test('runMaintenance dry-run counts items, and live run deletes aged sessions, r
         }
         if (sql.includes('DELETE FROM sessions')) {
           return { rowCount: 3 };
+        }
+        if (sql.includes('DELETE FROM otp_challenges')) {
+          return { rowCount: 6 };
         }
         if (sql.includes('DELETE FROM operation_receipts')) {
           return { rowCount: 5 };
@@ -69,6 +75,7 @@ test('runMaintenance dry-run counts items, and live run deletes aged sessions, r
   const dryResult = await runMaintenance(mockDb, mockStorage, { dryRun: true, retentionDays: 30, piiRetentionDays: 90 });
   assert.equal(dryResult.dryRun, true);
   assert.equal(dryResult.sessions, 3);
+  assert.equal(dryResult.otpChallenges, 6);
   assert.equal(dryResult.operationReceipts, 5);
   assert.equal(dryResult.unlinkedEvidence, 2);
   assert.equal(dryResult.redactedRequests, 4);
@@ -81,6 +88,7 @@ test('runMaintenance dry-run counts items, and live run deletes aged sessions, r
   const liveResult = await runMaintenance(mockDb, mockStorage, { dryRun: false, retentionDays: 30, piiRetentionDays: 90 });
   assert.equal(liveResult.dryRun, false);
   assert.equal(liveResult.sessions, 3);
+  assert.equal(liveResult.otpChallenges, 6);
   assert.equal(liveResult.operationReceipts, 5);
   assert.equal(liveResult.unlinkedEvidence, 2);
   assert.equal(liveResult.redactedRequests, 4);
@@ -97,7 +105,16 @@ test('runMaintenance dry-run counts items, and live run deletes aged sessions, r
 
   // Database DELETE / UPDATE statements should have been executed
   assert.ok(executedSql.some(sql => sql.includes('DELETE FROM sessions')));
+  assert.ok(executedSql.some(sql => sql.includes('DELETE FROM otp_challenges')));
   assert.ok(executedSql.some(sql => sql.includes('DELETE FROM operation_receipts')));
+  const unlinkedEvSql = executedSql.find(
+    sql => sql.includes('SELECT id, storage_key FROM evidence WHERE') && !sql.includes('request_id IN'),
+  );
+  assert.ok(unlinkedEvSql, 'Must query unlinked evidence');
+  assert.ok(
+    unlinkedEvSql.includes("kind <> 'hazard'") && unlinkedEvSql.includes('flood_hazards'),
+    'Must protect hazard evidence referenced by flood_hazards from 24h unlinked cleanup',
+  );
   const piiSql = executedSql.find(sql => sql.includes('UPDATE relief_requests'));
   assert.ok(piiSql, 'Must execute UPDATE relief_requests for PII redaction');
   assert.ok(piiSql.includes("- 'specialNotes'"), 'Must strip specialNotes health/care field per Luật BVDLCN 2025');

@@ -208,10 +208,12 @@ export async function adminListOfflineConflicts(
   const pageSize = normalizePageLimit(limit, DEFAULT_PAGE_SIZE, 50);
 
   const [countRes, res] = await Promise.all([
-    db.pool.query(
-      `SELECT COUNT(*)::int AS total FROM offline_conflict_logs WHERE ($1::text IS NULL OR resolution_status = $1)`,
-      [filterStatus],
-    ),
+    cursor === null
+      ? db.pool.query(
+          `SELECT COUNT(*)::int AS total FROM offline_conflict_logs WHERE ($1::text IS NULL OR resolution_status = $1)`,
+          [filterStatus],
+        )
+      : Promise.resolve(null),
     db.pool.query(
       `SELECT c.id, c.task_id, c.rescuer_id, c.operation_id, c.action, c.payload,
          c.client_action_at, c.conflict_reason, c.resolution_status,
@@ -251,7 +253,7 @@ export async function adminListOfflineConflicts(
       createdAt: row.created_at,
     })),
     nextCursor: res.rows.length > pageSize ? String(rows.at(-1).id) : null,
-    total: Number(countRes.rows[0]?.total ?? rows.length),
+    ...(countRes ? { total: Number(countRes.rows[0]?.total ?? rows.length) } : {}),
   };
 }
 
