@@ -1,6 +1,6 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createCipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -75,15 +75,23 @@ after(async () => {
   await postgres?.stop();
 });
 
-test('secret-box encrypts and decrypts with AES-256-GCM', () => {
+test('secret-box encrypts with HKDF v2 AES-256-GCM and remains backward compatible with legacy v1 ciphertexts', () => {
   const secretVal = randomBytes(12).toString('base64url');
   const keyMat = randomBytes(16).toString('base64url');
   const otherKey = randomBytes(16).toString('base64url');
   const ct = encryptSecret(secretVal, keyMat);
-  assert.ok(ct.startsWith('v1:'));
+  assert.ok(ct.startsWith('v2:'));
   assert.ok(!ct.includes(secretVal));
   assert.equal(decryptSecret(ct, keyMat), secretVal);
   assert.equal(decryptSecret(ct, otherKey), '');
+
+  // Backward compatibility: legacy v1 format (SHA-256 direct key)
+  const iv = randomBytes(12);
+  const legacyKey = createHash('sha256').update(keyMat, 'utf8').digest();
+  const cipher = createCipheriv('aes-256-gcm', legacyKey, iv);
+  const enc = Buffer.concat([cipher.update(secretVal, 'utf8'), cipher.final()]);
+  const legacyPayload = `v1:${iv.toString('base64')}:${cipher.getAuthTag().toString('base64')}:${enc.toString('base64')}`;
+  assert.equal(decryptSecret(legacyPayload, keyMat), secretVal);
 });
 
 test('Dynamic SMS Cloud Server & SIM config: encrypted storage, no secret leak, live OTP & test SMS', async () => {
@@ -140,7 +148,7 @@ test('Dynamic SMS Cloud Server & SIM config: encrypted storage, no secret leak, 
   const rawRow = await db.pool.query("SELECT value FROM system_settings WHERE key='sms_settings'");
   const storedText = JSON.stringify(rawRow.rows[0].value);
   assert.ok(!storedText.includes(testGatewayPassword));
-  assert.ok(rawRow.rows[0].value.gatewayPasswordEnc.startsWith('v1:'));
+  assert.ok(rawRow.rows[0].value.gatewayPasswordEnc.startsWith('v2:'));
 
   // Updating another field without gatewayPassword preserves password
   const updateAgain = await send('PUT', '/admin/sms/settings', adminToken, {

@@ -42,6 +42,7 @@ Frontend/android/key.properties
 Frontend/android/app/google-services.json
 *.jks
 *.keystore
+*.apk
 **/.env
 **/.env.*
 !**/.env.example

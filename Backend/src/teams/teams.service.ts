@@ -425,17 +425,19 @@ export class TeamsService {
     const pageSize = normalizePageLimit(opts?.limit, DEFAULT_PAGE_SIZE, 50);
 
     const [countRes, result] = await Promise.all([
-      this.db.pool.query(
-        `SELECT COUNT(*)::int AS total
-         FROM rescue_teams t
-         JOIN accounts a ON a.id = t.account_id
-         WHERE ($1::text IS NULL OR t.status = $1)
-           AND ($2::text IS NULL OR t.province = $2)
-           AND ($3::text IS NULL OR strpos(lower(t.team_name), lower($3)) > 0
-                OR strpos(lower(t.leader_name), lower($3)) > 0
-                OR strpos(t.contact_phone, $3) > 0)`,
-        [filter, cleanProvince, cleanSearch]
-      ),
+      cursor === null
+        ? this.db.pool.query(
+            `SELECT COUNT(*)::int AS total
+             FROM rescue_teams t
+             JOIN accounts a ON a.id = t.account_id
+             WHERE ($1::text IS NULL OR t.status = $1)
+               AND ($2::text IS NULL OR t.province = $2)
+               AND ($3::text IS NULL OR strpos(lower(t.team_name), lower($3)) > 0
+                    OR strpos(lower(t.leader_name), lower($3)) > 0
+                    OR strpos(t.contact_phone, $3) > 0)`,
+            [filter, cleanProvince, cleanSearch]
+          )
+        : Promise.resolve(null),
       this.db.pool.query(
         `WITH cur AS (
            SELECT
@@ -479,7 +481,7 @@ export class TeamsService {
         locked: !!r.locked_at,
       })),
       nextCursor: result.rows.length > pageSize ? String(rows.at(-1).account_id) : null,
-      total: Number(countRes.rows[0]?.total ?? rows.length),
+      ...(countRes ? { total: Number(countRes.rows[0]?.total ?? rows.length) } : {}),
     };
   }
 
@@ -535,16 +537,18 @@ export class TeamsService {
     const pageSize = normalizePageLimit(limit, DEFAULT_PAGE_SIZE, 50);
 
     const [countRes, result] = await Promise.all([
-      this.db.pool.query(
-        `SELECT COUNT(*)::int AS total
-         FROM accounts
-         WHERE deleted_at IS NULL
-           AND ($1::text IS NULL OR role=$1)
-           AND ($2::text IS NULL OR strpos(lower(display_name), lower($2)) > 0
-                OR strpos(COALESCE(phone, ''), $2) > 0
-                OR strpos(lower(COALESCE(email, '')), lower($2)) > 0)`,
-        [cleanRole, cleanSearch]
-      ),
+      cursor === null
+        ? this.db.pool.query(
+            `SELECT COUNT(*)::int AS total
+             FROM accounts
+             WHERE deleted_at IS NULL
+               AND ($1::text IS NULL OR role=$1)
+               AND ($2::text IS NULL OR strpos(lower(display_name), lower($2)) > 0
+                    OR strpos(COALESCE(phone, ''), $2) > 0
+                    OR strpos(lower(COALESCE(email, '')), lower($2)) > 0)`,
+            [cleanRole, cleanSearch]
+          )
+        : Promise.resolve(null),
       this.db.pool.query(
         `SELECT id, phone, email, display_name, role, permissions, phone_verified_at, locked_at, team_approved, created_at
          FROM accounts
@@ -576,7 +580,7 @@ export class TeamsService {
         createdAt: new Date(r.created_at).toISOString(),
       })),
       nextCursor: result.rows.length > pageSize ? String(rows.at(-1).id) : null,
-      total: Number(countRes.rows[0]?.total ?? rows.length),
+      ...(countRes ? { total: Number(countRes.rows[0]?.total ?? rows.length) } : {}),
     };
   }
 

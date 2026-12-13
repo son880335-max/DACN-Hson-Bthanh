@@ -1,13 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { mkdtemp } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { Readable } from 'node:stream';
+import { hash } from '@node-rs/argon2';
 import { createApp } from '../src/app.js';
+import { AuthService, passwordOptions } from '../src/auth/auth.service.js';
 import { loadConfig } from '../src/common/config.js';
 import { ApiError } from '../src/common/errors.js';
+import { FCM_MULTICAST_BATCH_SIZE, PushService } from '../src/common/push.service.js';
 import { getRescueOfflineBundle } from '../src/dispatch/offline-conflicts.js';
-import { SmsService } from '../src/sms/sms.service.js';
+import { MAX_TEAM_DOCUMENT_BYTES, S3ObjectStorage } from '../src/evidence/storage.js';
+import { AndroidSmsGatewayClient } from '../src/sms/sms-gateway.client.js';
+import { SmsService, verifyCapcom6Signature } from '../src/sms/sms.service.js';
+import { assertPublicDestination, isPrivateOrReservedIp } from '../src/sms/ssrf-guard.js';
 import { TeamsService } from '../src/teams/teams.service.js';
 
 function createMockDb(queryImpl: (sql: string, params?: any[]) => Promise<any>) {
@@ -242,4 +250,296 @@ test('getRescueOfflineBundle query excludes invalid/completed/cancelled tasks an
   assert.equal(bundle.tasks.length, 1);
   assert.equal(bundle.tasks[0]?.isEmergency, true);
   assert.equal(bundle.tasks[0]?.legalBasis, 'vital_interest');
+});
+
+test('SSRF guard blocks private/link-local IPs, DNS rebinding, and enforces redirect:error on SMS Gateway client', async () => {
+  for (const ip of [
+    '127.0.0.1',
+    '10.0.0.1',
+    '172.16.0.5',
+    '192.168.1.10',
+    '169.254.169.254',
+    '100.64.0.1',
+    '::1',
+    'fc00::1',
+    'fd12:3456::1',
+    'fe80::1',
+    '::ffff:127.0.0.1',
+    '::ffff:7f00:1',
+  ]) {
+    assert.equal(isPrivateOrReservedIp(ip), true, `Must block private/reserved IP ${ip}`);
+  }
+  assert.equal(isPrivateOrReservedIp('1.1.1.1'), false);
+  assert.equal(isPrivateOrReservedIp('2606:4700:4700::1111'), false);
+
+  await assert.rejects(
+    () =>
+      assertPublicDestination('https://rebind.example.com/v1/messages', async () => [
+        { address: '1.1.1.1', family: 4 },
+        { address: '169.254.169.254', family: 4 },
+      ]),
+    (err: unknown) => err instanceof ApiError && err.status === 422 && err.code === 'INVALID_GATEWAY_URL',
+  );
+
+  await assertPublicDestination('https://api.sms-gate.app/3rdparty/v1/messages', async () => [
+    { address: '104.21.1.1', family: 4 },
+  ]);
+
+  let fetchCalled = false;
+  const blockedClient = new AndroidSmsGatewayClient({
+    apiUrl: 'https://rebind.example.com/3rdparty/v1/messages',
+    username: 'u',
+    password: 'p',
+    enforcePublicHost: true,
+    dnsLookupImpl: async () => [{ address: '127.0.0.1', family: 4 }],
+    fetchImpl: async () => {
+      fetchCalled = true;
+      return new Response('{}', { status: 202 });
+    },
+  });
+  await assert.rejects(
+    () => blockedClient.sendSms('+84912345678', 'test'),
+    (err: unknown) => err instanceof ApiError && err.code === 'INVALID_GATEWAY_URL',
+  );
+  assert.equal(fetchCalled, false, 'Must block before invoking fetch on DNS rebinding');
+
+  let capturedRedirect: RequestRedirect | undefined;
+  const okClient = new AndroidSmsGatewayClient({
+    apiUrl: 'https://api.sms-gate.app/3rdparty/v1/messages',
+    username: 'u',
+    password: 'p',
+    enforcePublicHost: true,
+    dnsLookupImpl: async () => [{ address: '104.21.1.1', family: 4 }],
+    fetchImpl: async (_url, init) => {
+      capturedRedirect = init?.redirect;
+      return new Response('{}', { status: 202 });
+    },
+  });
+  await okClient.sendSms('+84912345678', 'test');
+  assert.equal(capturedRedirect, 'error', 'Must always disable HTTP redirects');
+});
+
+test('S3ObjectStorage.putDocumentStream streams from temp file without buffering full file into RAM', async () => {
+  assert.equal(MAX_TEAM_DOCUMENT_BYTES, 15 * 1024 * 1024);
+  const pdfPayload = Buffer.concat([Buffer.from('%PDF-1.7\n'), Buffer.alloc(64 * 1024, 0x41)]);
+  const expectedShaHex = createHash('sha256').update(pdfPayload).digest('hex');
+  const expectedShaB64 = createHash('sha256').update(pdfPayload).digest('base64');
+
+  let receivedBodyIsStream = false;
+  let receivedContentLength = 0;
+  let receivedChecksum = '';
+  let receivedBytes = Buffer.alloc(0);
+
+  const mockS3Client: any = {
+    send: async (cmd: any) => {
+      const input = cmd.input;
+      receivedBodyIsStream = input.Body instanceof Readable && !Buffer.isBuffer(input.Body);
+      receivedContentLength = input.ContentLength;
+      receivedChecksum = input.ChecksumSHA256;
+      const chunks: Buffer[] = [];
+      for await (const chunk of input.Body as Readable) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      }
+      receivedBytes = Buffer.concat(chunks);
+      return {};
+    },
+  };
+
+  const storage = new S3ObjectStorage(mockS3Client, 'cuutro-media');
+  const docId = randomUUID();
+  const res = await storage.putDocumentStream(docId, Readable.from([pdfPayload.subarray(0, 16), pdfPayload.subarray(16)]));
+  assert.equal(receivedBodyIsStream, true, 'PutObjectCommand Body must be a Readable stream, not a Buffer');
+  assert.equal(receivedContentLength, pdfPayload.length);
+  assert.equal(receivedChecksum, expectedShaB64);
+  assert.equal(receivedBytes.length, pdfPayload.length);
+  assert.equal(res.sha256, expectedShaHex);
+  assert.equal(res.ext, 'pdf');
+  assert.equal(res.storageKey, `docs/${docId}.pdf`);
+
+  await assert.rejects(
+    () => storage.putDocumentStream(randomUUID(), Readable.from([Buffer.from('not-a-valid-file-header')])),
+    (err: unknown) => err instanceof ApiError && err.status === 422 && err.code === 'UNSUPPORTED_DOCUMENT_FORMAT',
+  );
+
+  await assert.rejects(
+    () => storage.putDocumentStream(randomUUID(), Readable.from([Buffer.from('%PDF-1.7\n'), Buffer.alloc(2048, 0x42)]), 1024),
+    (err: unknown) => err instanceof ApiError && err.status === 413 && err.code === 'DOCUMENT_TOO_LARGE',
+  );
+});
+
+test('PushService.notifyAccounts eliminates N+1 queries, batches FCM multicast by 500, and cleans dead tokens in one DELETE', async () => {
+  const selectCalls: string[] = [];
+  const deleteCalls: Array<{ sql: string; tokens: string[] }> = [];
+  const accountIds = Array.from({ length: 1200 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`);
+
+  const mockDb = createMockDb(async (sql, params = []) => {
+    if (sql.includes('FROM device_push_tokens t')) {
+      selectCalls.push(sql);
+      return {
+        rows: accountIds.map((id, idx) => ({
+          token: `tok-${idx}`,
+          // Disable floodAlerts for 50 accounts
+          notification_preferences: idx < 50 ? { floodAlerts: false } : { floodAlerts: true },
+        })),
+      };
+    }
+    if (sql.includes('DELETE FROM device_push_tokens')) {
+      deleteCalls.push({ sql, tokens: params[0] });
+      return { rowCount: params[0].length };
+    }
+    return { rows: [] };
+  });
+
+  const batchSizes: number[] = [];
+  const push = new PushService(
+    mockDb,
+    loadConfig({ NODE_ENV: 'test', DATABASE_URL: 'postgresql://user:pass@127.0.0.1:5432/db' }),
+    {
+      sendEachForMulticast: async msg => {
+        batchSizes.push(msg.tokens.length);
+        return {
+          responses: msg.tokens.map(tok =>
+            tok === 'tok-50' || tok === 'tok-999'
+              ? { success: false, error: { code: 'messaging/registration-token-not-registered' } }
+              : { success: true },
+          ),
+        };
+      },
+    },
+  );
+
+  await push.notifyAccounts(accountIds, {
+    title: 'Cảnh báo lũ',
+    body: 'Nước dâng cao',
+    kind: 'flood_alert',
+    category: 'floodAlerts',
+  });
+
+  assert.equal(selectCalls.length, 1, 'Must fetch all tokens and preferences in 1 JOIN query instead of N+1');
+  assert.deepEqual(batchSizes, [FCM_MULTICAST_BATCH_SIZE, FCM_MULTICAST_BATCH_SIZE, 150]);
+  assert.equal(deleteCalls.length, 1, 'Must delete dead tokens in a single batched DELETE');
+  assert.deepEqual(deleteCalls[0]?.tokens.sort(), ['tok-50', 'tok-999']);
+});
+
+test('SMS webhook rejects stale timestamps (>5 min), blocks replay events, and disables static secret in production by default', async () => {
+  const secret = 'prod-webhook-hmac-signing-secret-123456';
+  const payloadObj = {
+    event: 'sms:received',
+    id: 'evt-replay-1',
+    payload: {
+      messageId: 'm-replay-1',
+      phoneNumber: '+84912345678',
+      message: 'CUUTRO KC 2 SO TAN | Dia chi',
+    },
+  };
+  const rawBody = JSON.stringify(payloadObj);
+  const nowSec = Math.floor(Date.now() / 1000);
+  const staleTs = String(nowSec - 305);
+  const staleSig = createHmac('sha256', secret).update(`${rawBody}${staleTs}`).digest('hex');
+  assert.equal(verifyCapcom6Signature(rawBody, staleSig, staleTs, secret), false, 'Must reject timestamp older than 5 minutes');
+
+  const futureTs = String(nowSec + 305);
+  const futureSig = createHmac('sha256', secret).update(`${rawBody}${futureTs}`).digest('hex');
+  assert.equal(verifyCapcom6Signature(rawBody, futureSig, futureTs, secret), false, 'Must reject timestamp >5 minutes in future');
+
+  const freshTs = String(nowSec);
+  const freshSig = createHmac('sha256', secret).update(`${rawBody}${freshTs}`).digest('hex');
+  assert.equal(verifyCapcom6Signature(rawBody, freshSig, freshTs, secret), true);
+
+  const mockDb = createMockDb(async sql => {
+    if (sql.includes("key='sms_settings'")) {
+      return { rows: [{ value: { maxPerHour: 3, maxPerDay: 10, requirePin: false, gatewayPhone: '0900', webhookEnabled: true } }] };
+    }
+    if (sql.includes('FROM sms_messages')) return { rows: [{ h: 0, d: 0 }] };
+    if (sql.includes('FROM accounts WHERE phone=$1')) return { rows: [] };
+    return { rows: [] };
+  });
+
+  const prodConfig = loadConfig({
+    NODE_ENV: 'production',
+    DATABASE_URL: 'postgresql://user:pass@127.0.0.1:5432/db?sslmode=require',
+    SMS_WEBHOOK_MODE: 'webhook',
+    SMS_WEBHOOK_SECRET: secret,
+  });
+  const sms = new SmsService(mockDb, prodConfig);
+
+  // Static secret header rejected in production by default
+  await assert.rejects(
+    () => sms.handleInboundWebhook(payloadObj, { secret }),
+    (err: unknown) => err instanceof ApiError && err.status === 401 && err.code === 'INVALID_WEBHOOK_SECRET',
+  );
+
+  // Valid fresh HMAC accepted once
+  const first = await sms.handleInboundWebhook(payloadObj, {
+    rawBody,
+    signature: freshSig,
+    timestamp: freshTs,
+  });
+  assert.equal(first.errorCode, 'PHONE_NOT_VERIFIED');
+
+  // Replaying same event/signature must be rejected with 409
+  await assert.rejects(
+    () => sms.handleInboundWebhook(payloadObj, { rawBody, signature: freshSig, timestamp: freshTs }),
+    (err: unknown) => err instanceof ApiError && err.status === 409 && err.code === 'WEBHOOK_REPLAY_DETECTED',
+  );
+});
+
+test('AuthService issues shorter session lifetime (4h) for admin compared to citizen (12h)', async () => {
+  const pwHash = await hash('StrongAdminPass!2026', passwordOptions);
+  const insertedExpiries: Date[] = [];
+  const mockDb = createMockDb(async (sql, params = []) => {
+    if (sql.includes('FROM accounts WHERE LOWER(email)=$1')) {
+      return {
+        rows: [{
+          id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+          phone: null,
+          email: 'admin@example.com',
+          display_name: 'Admin',
+          password_hash: pwHash,
+          role: 'admin',
+          permissions: ['requests:read'],
+          phone_verified_at: new Date(),
+          locked_at: null,
+          deleted_at: null,
+          team_approved: false,
+          is_test_account: false,
+        }],
+      };
+    }
+    if (sql.includes('FROM accounts WHERE phone=$1')) {
+      return {
+        rows: [{
+          id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+          phone: '+84912345678',
+          email: null,
+          display_name: 'Citizen',
+          password_hash: pwHash,
+          role: 'citizen',
+          permissions: [],
+          phone_verified_at: new Date(),
+          locked_at: null,
+          deleted_at: null,
+          team_approved: false,
+          is_test_account: false,
+        }],
+      };
+    }
+    if (sql.includes('INSERT INTO sessions')) {
+      insertedExpiries.push(params[2]);
+      return { rowCount: 1 };
+    }
+    return { rows: [] };
+  });
+
+  const cfg = loadConfig({ NODE_ENV: 'test', DATABASE_URL: 'postgresql://user:pass@127.0.0.1:5432/db' });
+  const auth = new AuthService(mockDb, cfg);
+  const now = Date.now();
+  const adminLogin = await auth.login({ email: 'admin@example.com', password: 'StrongAdminPass!2026' });
+  const citizenLogin = await auth.login({ phone: '+84912345678', password: 'StrongAdminPass!2026' });
+
+  const adminHours = (new Date(adminLogin.expiresAt).getTime() - now) / 3600_000;
+  const citizenHours = (new Date(citizenLogin.expiresAt).getTime() - now) / 3600_000;
+  assert.ok(adminHours > 3.9 && adminHours <= 4.1, `Admin session should be ~4h, got ${adminHours}`);
+  assert.ok(citizenHours > 11.9 && citizenHours <= 12.1, `Citizen session should be ~12h, got ${citizenHours}`);
+  assert.equal(insertedExpiries.length, 2);
 });

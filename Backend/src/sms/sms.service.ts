@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { Actor, normalizePhone, requireAdmin, requireRole } from '../auth/auth.service.js';
 import { CatalogsService } from '../common/catalogs.js';
@@ -10,6 +10,7 @@ import { PushService } from '../common/push.service.js';
 import { decryptSecret, encryptSecret, resolveSettingsKeyMaterial } from '../common/secret-box.js';
 import { reliefTypes, urgencyLevels } from '../requests/schemas.js';
 import { AndroidSmsGatewayClient } from './sms-gateway.client.js';
+import { assertPublicDestination, isPrivateOrLocalHostname } from './ssrf-guard.js';
 
 function safeSecretEqual(provided: string | undefined, expected: string): boolean {
   if (!provided || !expected) return false;
@@ -51,27 +52,6 @@ interface StoredSmsSettings {
 }
 
 const DEFAULT_GATEWAY_API_URL = 'https://api.sms-gate.app/3rdparty/v1/messages';
-
-function isPrivateOrLocalHostname(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  if (
-    host === 'localhost' ||
-    host === '0.0.0.0' ||
-    host === '::1' ||
-    host.endsWith('.local') ||
-    host.endsWith('.internal')
-  ) {
-    return true;
-  }
-  const m = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (!m) return false;
-  const [a, b] = [Number(m[1]), Number(m[2])];
-  if (a === 10 || a === 127 || a === 0) return true;
-  if (a === 169 && b === 254) return true;
-  if (a === 192 && b === 168) return true;
-  if (a === 172 && b >= 16 && b <= 31) return true;
-  return false;
-}
 
 function validateGatewayApiUrl(rawUrl: string, isProd: boolean): string {
   const trimmed = rawUrl.trim();
@@ -253,13 +233,27 @@ export function parseSmsSyntax(
   };
 }
 
-function verifyCapcom6Signature(
+export const WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS = 300;
+const WEBHOOK_REPLAY_TTL_MS = 10 * 60_000;
+const MAX_REPLAY_CACHE_ENTRIES = 5000;
+
+export function verifyCapcom6Signature(
   rawBody: string | undefined,
   signature: string | undefined,
   timestamp: string | undefined,
-  secret: string
+  secret: string,
+  nowMs = Date.now(),
 ): boolean {
   if (!rawBody || !signature || !timestamp || !secret) return false;
+  const trimmedTs = timestamp.trim();
+  if (!/^\d{9,16}$/.test(trimmedTs)) return false;
+  const rawNum = Number(trimmedTs);
+  if (!Number.isSafeInteger(rawNum) || rawNum <= 0) return false;
+  const tsSec = rawNum >= 1_000_000_000_000 ? Math.floor(rawNum / 1000) : rawNum;
+  const nowSec = Math.floor(nowMs / 1000);
+  if (Math.abs(nowSec - tsSec) > WEBHOOK_TIMESTAMP_TOLERANCE_SECONDS) {
+    return false;
+  }
   const expected = createHmac('sha256', secret)
     .update(`${rawBody}${timestamp}`)
     .digest('hex');
@@ -274,6 +268,8 @@ export interface InboundWebhookAuth {
 }
 
 export class SmsService {
+  private readonly seenWebhookEvents = new Map<string, number>();
+
   constructor(
     private readonly db: Database,
     private readonly config: AppConfig,
@@ -281,6 +277,23 @@ export class SmsService {
     private readonly gatewayClient?: AndroidSmsGatewayClient,
     private readonly push?: PushService
   ) {}
+
+  private assertNotReplayed(replayKey: string, nowMs = Date.now()) {
+    if (this.seenWebhookEvents.size >= 500) {
+      for (const [key, expiresAt] of this.seenWebhookEvents.entries()) {
+        if (expiresAt <= nowMs) this.seenWebhookEvents.delete(key);
+      }
+    }
+    const existing = this.seenWebhookEvents.get(replayKey);
+    if (existing !== undefined && existing > nowMs) {
+      throw new ApiError(409, 'WEBHOOK_REPLAY_DETECTED', 'Sự kiện webhook SMS đã được xử lý trước đó.');
+    }
+    if (this.seenWebhookEvents.size >= MAX_REPLAY_CACHE_ENTRIES) {
+      const oldestKey = this.seenWebhookEvents.keys().next().value;
+      if (oldestKey !== undefined) this.seenWebhookEvents.delete(oldestKey);
+    }
+    this.seenWebhookEvents.set(replayKey, nowMs + WEBHOOK_REPLAY_TTL_MS);
+  }
 
   private async getActiveCatalog() {
     if (this.catalogs) {
@@ -390,6 +403,7 @@ export class SmsService {
         username: runtime.gatewayUsername,
         password: runtime.gatewayPassword,
         simNumber: runtime.gatewaySimNumber ?? undefined,
+        enforcePublicHost: this.config.NODE_ENV === 'production',
       });
     }
     return this.gatewayClient ?? null;
@@ -405,6 +419,7 @@ export class SmsService {
         username: runtime.gatewayUsername,
         password: runtime.gatewayPassword,
         simNumber: runtime.gatewaySimNumber ?? undefined,
+        enforcePublicHost: this.config.NODE_ENV === 'production',
       });
     }
     return this.gatewayClient ?? null;
@@ -441,6 +456,10 @@ export class SmsService {
       sendReplies: data.sendReplies ?? prev.sendReplies ?? this.config.SMS_GATEWAY_SEND_REPLIES,
     };
 
+    if (isProd && nextStored.gatewayApiUrl) {
+      await assertPublicDestination(nextStored.gatewayApiUrl);
+    }
+
     if (data.clearGatewayPassword) {
       delete nextStored.gatewayPasswordEnc;
       nextStored.gatewayPasswordCleared = true;
@@ -476,6 +495,7 @@ export class SmsService {
           username: runtime.gatewayUsername,
           password: runtime.gatewayPassword,
           simNumber: runtime.gatewaySimNumber ?? undefined,
+          enforcePublicHost: this.config.NODE_ENV === 'production',
         })
       : this.gatewayClient;
     if (!client) {
@@ -582,9 +602,15 @@ export class SmsService {
     if (!settings.webhookEnabled) {
       throw new ApiError(503, 'SMS_GATEWAY_DISABLED', 'Cổng tiếp nhận SMS hiện đang tạm tắt bởi quản trị viên.');
     }
-    const checkAuth = () =>
-      safeSecretEqual(auth.secret, this.config.SMS_WEBHOOK_SECRET) ||
-      verifyCapcom6Signature(auth.rawBody, auth.signature, auth.timestamp, this.config.SMS_WEBHOOK_SECRET);
+    const allowStaticSecret = this.config.NODE_ENV !== 'production' || this.config.SMS_WEBHOOK_ALLOW_STATIC_SECRET;
+    const verifiedByHmac = verifyCapcom6Signature(
+      auth.rawBody,
+      auth.signature,
+      auth.timestamp,
+      this.config.SMS_WEBHOOK_SECRET,
+    );
+    const verifiedByStatic = allowStaticSecret && safeSecretEqual(auth.secret, this.config.SMS_WEBHOOK_SECRET);
+    const checkAuth = () => verifiedByHmac || verifiedByStatic;
 
     if (this.config.NODE_ENV === 'production') {
       if (this.config.SMS_WEBHOOK_MODE !== 'webhook') {
@@ -597,6 +623,18 @@ export class SmsService {
       if (!checkAuth()) {
         throw new ApiError(401, 'INVALID_WEBHOOK_SECRET', 'Xác thực webhook SMS không hợp lệ.');
       }
+    }
+
+    const capcomEventId =
+      input && typeof input === 'object'
+        ? String((input as any).id ?? (input as any).payload?.messageId ?? '').trim()
+        : '';
+    if (verifiedByHmac || capcomEventId) {
+      const replayMaterial = capcomEventId
+        ? `event:${capcomEventId}`
+        : `hmac:${auth.timestamp ?? ''}:${(auth.signature ?? '').toLowerCase()}`;
+      const replayKey = createHash('sha256').update(replayMaterial).digest('hex');
+      this.assertNotReplayed(replayKey);
     }
 
     const body = this.normalizeInboundPayload(input);
@@ -798,10 +836,12 @@ export class SmsService {
     const pageSize = normalizePageLimit(limit, DEFAULT_PAGE_SIZE, 50);
 
     const [countRes, res] = await Promise.all([
-      this.db.pool.query(
-        `SELECT COUNT(*)::int AS total FROM sms_messages WHERE direction='inbound' AND ($1::text IS NULL OR status=$1)`,
-        [filter]
-      ),
+      cursor === null
+        ? this.db.pool.query(
+            `SELECT COUNT(*)::int AS total FROM sms_messages WHERE direction='inbound' AND ($1::text IS NULL OR status=$1)`,
+            [filter]
+          )
+        : Promise.resolve(null),
       this.db.pool.query(
         `SELECT id, phone, body, status, error_code, error_reason, parsed_payload, request_id,
                 resolved_by, resolved_at, resolution_note, created_at
@@ -830,7 +870,7 @@ export class SmsService {
         createdAt: new Date(r.created_at).toISOString(),
       })),
       nextCursor: res.rows.length > pageSize ? String(rows.at(-1).id) : null,
-      total: Number(countRes.rows[0]?.total ?? rows.length),
+      ...(countRes ? { total: Number(countRes.rows[0]?.total ?? rows.length) } : {}),
     };
   }
 

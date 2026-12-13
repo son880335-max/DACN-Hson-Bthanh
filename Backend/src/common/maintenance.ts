@@ -1,8 +1,10 @@
+import type { PoolClient } from 'pg';
 import { Database } from './database.js';
 import { ObjectStorage } from '../evidence/storage.js';
 
 export interface MaintenanceResult {
   sessions: number;
+  otpChallenges: number;
   operationReceipts: number;
   unlinkedEvidence: number;
   redactedRequests: number;
@@ -24,8 +26,22 @@ export async function runMaintenance(
     OR (expires_at < clock_timestamp() - interval '7 days')
   `;
 
+  const otpCondition = `
+    (consumed_at IS NOT NULL AND consumed_at < clock_timestamp() - interval '7 days')
+    OR (expires_at < clock_timestamp() - interval '7 days')
+  `;
+
   const receiptsCondition = `created_at < clock_timestamp() - ($1 || ' days')::interval`;
-  const evidenceCondition = `request_id IS NULL AND received_at < clock_timestamp() - interval '24 hours'`;
+  const evidenceCondition = `
+    request_id IS NULL
+    AND received_at < clock_timestamp() - interval '24 hours'
+    AND (
+      kind <> 'hazard'
+      OR NOT EXISTS (
+        SELECT 1 FROM flood_hazards h WHERE evidence.id = ANY(h.evidence_ids)
+      )
+    )
+  `;
   const piiRedactCondition = `
     pii_redacted_at IS NULL
     AND (stage IN ('completed', 'cancelled') OR verification = 'invalid')
@@ -40,8 +56,9 @@ export async function runMaintenance(
   `;
 
   if (dryRun) {
-    const [sessRes, recRes, evRes, piiRes, closedEvRes] = await Promise.all([
+    const [sessRes, otpRes, recRes, evRes, piiRes, closedEvRes] = await Promise.all([
       db.pool.query(`SELECT count(*)::int AS count FROM sessions WHERE ${sessionsCondition}`),
+      db.pool.query(`SELECT count(*)::int AS count FROM otp_challenges WHERE ${otpCondition}`),
       db.pool.query(`SELECT count(*)::int AS count FROM operation_receipts WHERE ${receiptsCondition}`, [retentionDays]),
       db.pool.query(`SELECT count(*)::int AS count FROM evidence WHERE ${evidenceCondition}`),
       db.pool.query(`SELECT count(*)::int AS count FROM relief_requests WHERE ${piiRedactCondition}`, [piiRetentionDays]),
@@ -50,6 +67,7 @@ export async function runMaintenance(
 
     return {
       sessions: sessRes.rows[0]?.count ?? 0,
+      otpChallenges: otpRes.rows[0]?.count ?? 0,
       operationReceipts: recRes.rows[0]?.count ?? 0,
       unlinkedEvidence: evRes.rows[0]?.count ?? 0,
       redactedRequests: piiRes.rows[0]?.count ?? 0,
@@ -60,6 +78,9 @@ export async function runMaintenance(
 
   const sessDel = await db.pool.query(`DELETE FROM sessions WHERE ${sessionsCondition}`);
   const sessionsCount = sessDel.rowCount ?? 0;
+
+  const otpDel = await db.pool.query(`DELETE FROM otp_challenges WHERE ${otpCondition}`);
+  const otpCount = otpDel.rowCount ?? 0;
 
   const recDel = await db.pool.query(`DELETE FROM operation_receipts WHERE ${receiptsCondition}`, [retentionDays]);
   const receiptsCount = recDel.rowCount ?? 0;
@@ -114,10 +135,70 @@ export async function runMaintenance(
 
   return {
     sessions: sessionsCount,
+    otpChallenges: otpCount,
     operationReceipts: receiptsCount,
     unlinkedEvidence: evidenceList.length,
     redactedRequests,
     purgedEvidence: closedEvidenceList.length,
     dryRun: false,
+  };
+}
+
+export function startMaintenanceScheduler(
+  db: Database,
+  storage: ObjectStorage,
+  options: { intervalHours: number; retentionDays?: number; piiRetentionDays?: number; initialDelayMs?: number },
+): () => void {
+  if (!Number.isFinite(options.intervalHours) || options.intervalHours <= 0) {
+    return () => {};
+  }
+  const intervalMs = Math.round(options.intervalHours * 3_600_000);
+  const initialDelayMs = options.initialDelayMs ?? 5 * 60_000;
+  let running = false;
+  let stopped = false;
+
+  const execute = async () => {
+    if (running || stopped) return;
+    running = true;
+    let lockClient: PoolClient | null = null;
+    let locked = false;
+    try {
+      lockClient = await db.pool.connect();
+      const lockRes = await lockClient.query(
+        "SELECT pg_try_advisory_lock(hashtext('flood-relief-maintenance')) AS locked",
+      );
+      locked = Boolean(lockRes.rows[0]?.locked);
+      if (!locked) return;
+      const result = await runMaintenance(db, storage, {
+        dryRun: false,
+        retentionDays: options.retentionDays,
+        piiRetentionDays: options.piiRetentionDays,
+      });
+      console.log(JSON.stringify({ event: 'maintenance_completed', ...result }));
+    } catch (error) {
+      console.warn(JSON.stringify({
+        event: 'maintenance_failed',
+        message: error instanceof Error ? error.message : String(error),
+      }));
+    } finally {
+      if (lockClient) {
+        if (locked) {
+          await lockClient.query("SELECT pg_advisory_unlock(hashtext('flood-relief-maintenance'))").catch(() => undefined);
+        }
+        lockClient.release();
+      }
+      running = false;
+    }
+  };
+
+  const initialTimer = setTimeout(() => { void execute(); }, initialDelayMs);
+  initialTimer.unref();
+  const periodicTimer = setInterval(() => { void execute(); }, intervalMs);
+  periodicTimer.unref();
+
+  return () => {
+    stopped = true;
+    clearTimeout(initialTimer);
+    clearInterval(periodicTimer);
   };
 }

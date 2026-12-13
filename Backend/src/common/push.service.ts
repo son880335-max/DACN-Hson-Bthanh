@@ -31,13 +31,27 @@ const INVALID_TOKEN_CODES = new Set([
   'messaging/invalid-registration-token',
 ]);
 
+export const FCM_MULTICAST_BATCH_SIZE = 500;
+const ACCOUNT_QUERY_CHUNK_SIZE = 2000;
+
+export interface PushMessagingClient {
+  sendEachForMulticast(message: {
+    tokens: string[];
+    notification: { title: string; body: string };
+    data: Record<string, string>;
+    android: { priority: 'high'; notification: { channelId: string; sound: string } };
+  }): Promise<{ responses: Array<{ success: boolean; error?: { code?: string } }> }>;
+}
+
 export class PushService {
   private firebaseApp: FirebaseApp | null = null;
+  private readonly messagingOverride: PushMessagingClient | null;
   private readonly enabled: boolean;
 
-  constructor(private readonly db: Database, config: AppConfig) {
-    this.firebaseApp = this.initFirebase(config);
-    this.enabled = this.firebaseApp !== null;
+  constructor(private readonly db: Database, config: AppConfig, messagingOverride?: PushMessagingClient) {
+    this.messagingOverride = messagingOverride ?? null;
+    this.firebaseApp = this.messagingOverride ? null : this.initFirebase(config);
+    this.enabled = this.messagingOverride !== null || this.firebaseApp !== null;
   }
 
   private initFirebase(config: AppConfig): FirebaseApp | null {
@@ -92,67 +106,85 @@ export class PushService {
     return 'requestUpdates';
   }
 
-  async notifyAccount(accountId: string, payload: PushPayload): Promise<void> {
-    if (!this.firebaseApp) return;
-    try {
-      const prefRes = await this.db.pool.query(
-        'SELECT notification_preferences FROM accounts WHERE id=$1 AND locked_at IS NULL AND deleted_at IS NULL',
-        [accountId]
-      );
-      if (!prefRes.rowCount) return;
-      const rawPrefs = prefRes.rows[0]?.notification_preferences ?? {};
-      const category = payload.category ?? this.classifyCategory(payload.kind, payload.body);
-      const allowed = rawPrefs[category] ?? DEFAULT_NOTIFICATION_PREFERENCES[category];
-      if (allowed === false) return;
+  private getMessagingClient(): PushMessagingClient | null {
+    if (this.messagingOverride) return this.messagingOverride;
+    if (!this.firebaseApp) return null;
+    return getMessaging(this.firebaseApp) as unknown as PushMessagingClient;
+  }
 
-      const tokenRes = await this.db.pool.query(
-        'SELECT token FROM device_push_tokens WHERE account_id=$1',
-        [accountId]
-      );
-      const tokens = tokenRes.rows.map(r => String(r.token)).filter(Boolean);
+  async notifyAccount(accountId: string, payload: PushPayload): Promise<void> {
+    await this.notifyAccounts([accountId], payload);
+  }
+
+  async notifyAccounts(accountIds: string[], payload: PushPayload): Promise<void> {
+    const messaging = this.getMessagingClient();
+    if (!messaging || !accountIds.length) return;
+    const uniqueIds = [...new Set(accountIds)];
+    const category = payload.category ?? this.classifyCategory(payload.kind, payload.body);
+
+    try {
+      const tokenSet = new Set<string>();
+      for (let i = 0; i < uniqueIds.length; i += ACCOUNT_QUERY_CHUNK_SIZE) {
+        const chunk = uniqueIds.slice(i, i + ACCOUNT_QUERY_CHUNK_SIZE);
+        const res = await this.db.pool.query(
+          `SELECT t.token, a.notification_preferences
+           FROM device_push_tokens t
+           JOIN accounts a ON a.id = t.account_id
+           WHERE t.account_id = ANY($1::uuid[])
+             AND a.locked_at IS NULL
+             AND a.deleted_at IS NULL`,
+          [chunk],
+        );
+        for (const row of res.rows) {
+          const rawPrefs = row.notification_preferences ?? {};
+          const allowed = rawPrefs[category] ?? DEFAULT_NOTIFICATION_PREFERENCES[category];
+          if (allowed === false) continue;
+          const token = String(row.token ?? '').trim();
+          if (token) tokenSet.add(token);
+        }
+      }
+
+      const tokens = [...tokenSet];
       if (!tokens.length) return;
 
-      const messaging = getMessaging(this.firebaseApp);
-      const result = await messaging.sendEachForMulticast({
-        tokens,
-        notification: {
-          title: payload.title,
-          body: payload.body,
-        },
-        data: {
-          kind: payload.kind,
-          requestId: payload.requestId ?? '',
-        },
-        android: {
-          priority: 'high',
-          notification: {
-            channelId: 'flood_relief_alerts',
-            sound: 'default',
-          },
-        },
-      });
-
       const deadTokens: string[] = [];
-      result.responses.forEach((resp, idx) => {
-        const token = tokens[idx];
-        if (token && !resp.success && resp.error?.code && INVALID_TOKEN_CODES.has(resp.error.code)) {
-          deadTokens.push(token);
-        }
-      });
+      for (let i = 0; i < tokens.length; i += FCM_MULTICAST_BATCH_SIZE) {
+        const batch = tokens.slice(i, i + FCM_MULTICAST_BATCH_SIZE);
+        const result = await messaging.sendEachForMulticast({
+          tokens: batch,
+          notification: {
+            title: payload.title,
+            body: payload.body,
+          },
+          data: {
+            kind: payload.kind,
+            requestId: payload.requestId ?? '',
+          },
+          android: {
+            priority: 'high',
+            notification: {
+              channelId: 'flood_relief_alerts',
+              sound: 'default',
+            },
+          },
+        });
+
+        result.responses.forEach((resp, idx) => {
+          const token = batch[idx];
+          if (token && !resp.success && resp.error?.code && INVALID_TOKEN_CODES.has(resp.error.code)) {
+            deadTokens.push(token);
+          }
+        });
+      }
+
       if (deadTokens.length) {
         await this.db.pool.query(
-          'DELETE FROM device_push_tokens WHERE account_id=$1 AND token=ANY($2::text[])',
-          [accountId, deadTokens]
+          'DELETE FROM device_push_tokens WHERE token = ANY($1::text[])',
+          [[...new Set(deadTokens)]],
         );
       }
     } catch (error) {
       console.warn('Lỗi gửi FCM tới tài khoản:', error instanceof Error ? error.message : String(error));
     }
-  }
-
-  async notifyAccounts(accountIds: string[], payload: PushPayload): Promise<void> {
-    if (!this.firebaseApp || !accountIds.length) return;
-    const unique = [...new Set(accountIds)];
-    await Promise.allSettled(unique.map(id => this.notifyAccount(id, payload)));
   }
 }

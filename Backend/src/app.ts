@@ -6,7 +6,6 @@ import cors from '@fastify/cors';
 import helmet from '@fastify/helmet';
 import multipart from '@fastify/multipart';
 import rateLimit from '@fastify/rate-limit';
-import { S3Client } from '@aws-sdk/client-s3';
 import { AuthService, requireAdmin, requireRole } from './auth/auth.service.js';
 import { AutoVerifyPhoneVerifier, ConsoleOtpPhoneVerifier, DynamicSmsGatewayPhoneVerifier, PhoneVerifier } from './auth/phone-verifier.js';
 import { AdminAnalyticsService } from './admin/admin-analytics.service.js';
@@ -18,7 +17,7 @@ import { Operations } from './common/operations.js';
 import { PushService } from './common/push.service.js';
 import { BoundedRateMap } from './common/rate-limit-map.js';
 import { EvidenceService } from './evidence/evidence.service.js';
-import { LocalObjectStorage, MAX_TEAM_DOCUMENT_BYTES, ObjectStorage, S3ObjectStorage } from './evidence/storage.js';
+import { createDefaultStorage, MAX_TEAM_DOCUMENT_BYTES, ObjectStorage } from './evidence/storage.js';
 import { RequestsService } from './requests/requests.service.js';
 import { dispatchController } from './dispatch/dispatch.controller.js';
 import { adminListOfflineConflicts, adminResolveOfflineConflict } from './dispatch/offline-conflicts.js';
@@ -45,6 +44,7 @@ interface Services {
 @Controller('api/v1')
 class ApiController {
   private activeUploads=0;
+  private activeDocUploads=0;
   constructor(@Inject(SERVICES) private readonly service: Services) {}
   @Post('auth/login') login(@Body() body: unknown, @Req() req: any) { return this.service.auth.login(body, req?.ip); }
   @Get('auth/me') me(@Headers('authorization') token?: string) { return this.service.auth.authenticate(token, { allowUnapprovedTeam: true }); }
@@ -226,31 +226,39 @@ class ApiController {
   @Post('teams/me/documents') async uploadTeamDocument(@Headers('authorization') token: string, @Req() request: any) {
     const actor = await this.service.auth.authenticate(token, { allowUnapprovedTeam: true });
     requireRole(actor, 'rescue');
-    let title: string | undefined;
-    let uploaded: Awaited<ReturnType<TeamsService['uploadDocument']>> | undefined;
-    for await (const part of request.parts({ limits: { fileSize: MAX_TEAM_DOCUMENT_BYTES, files: 1, fields: 1, fieldSize: 4096, parts: 2 } })) {
-      if (part.type === 'file') {
-        if (uploaded || part.fieldname !== 'document') {
-          part.file.resume();
-          throw new ApiError(422, 'INVALID_UPLOAD', 'Chỉ nhận một tệp minh chứng cho mỗi lần tải.');
-        }
-        uploaded = await this.service.teams.uploadDocument(
-          actor,
-          title ?? part.filename ?? 'Tài liệu minh chứng',
-          part.filename ?? 'document',
-          part.file
-        );
-        if (part.file.truncated) {
-          throw new ApiError(413, 'DOCUMENT_TOO_LARGE', 'Tệp minh chứng vượt quá giới hạn 50 MB.');
-        }
-      } else if (part.fieldname === 'title' && title === undefined) {
-        title = String(part.value);
-      } else {
-        throw new ApiError(422, 'INVALID_UPLOAD', 'Trường tải tài liệu không được hỗ trợ.');
-      }
+    if (this.activeDocUploads >= 2) {
+      throw new ApiError(503, 'DOCUMENT_UPLOAD_BUSY', 'Hệ thống đang xử lý tài liệu minh chứng. Vui lòng thử lại sau giây lát.');
     }
-    if (!uploaded) throw new ApiError(422, 'INVALID_UPLOAD', 'Thiếu tệp minh chứng.');
-    return uploaded;
+    this.activeDocUploads++;
+    try {
+      let title: string | undefined;
+      let uploaded: Awaited<ReturnType<TeamsService['uploadDocument']>> | undefined;
+      for await (const part of request.parts({ limits: { fileSize: MAX_TEAM_DOCUMENT_BYTES, files: 1, fields: 1, fieldSize: 4096, parts: 2 } })) {
+        if (part.type === 'file') {
+          if (uploaded || part.fieldname !== 'document') {
+            part.file.resume();
+            throw new ApiError(422, 'INVALID_UPLOAD', 'Chỉ nhận một tệp minh chứng cho mỗi lần tải.');
+          }
+          uploaded = await this.service.teams.uploadDocument(
+            actor,
+            title ?? part.filename ?? 'Tài liệu minh chứng',
+            part.filename ?? 'document',
+            part.file
+          );
+          if (part.file.truncated) {
+            throw new ApiError(413, 'DOCUMENT_TOO_LARGE', 'Tệp minh chứng vượt quá giới hạn 15 MB.');
+          }
+        } else if (part.fieldname === 'title' && title === undefined) {
+          title = String(part.value);
+        } else {
+          throw new ApiError(422, 'INVALID_UPLOAD', 'Trường tải tài liệu không được hỗ trợ.');
+        }
+      }
+      if (!uploaded) throw new ApiError(422, 'INVALID_UPLOAD', 'Thiếu tệp minh chứng.');
+      return uploaded;
+    } finally {
+      this.activeDocUploads--;
+    }
   }
   @Delete('teams/me/documents/:id') async deleteTeamDocument(@Headers('authorization') token: string, @Param('id') id: string) {
     const actor = await this.service.auth.authenticate(token, { allowUnapprovedTeam: true });
@@ -461,6 +469,7 @@ export async function createApp(config: AppConfig, db: Database, storage?: Objec
         username: config.SMS_GATEWAY_USERNAME,
         password: config.SMS_GATEWAY_PASSWORD,
         simNumber: config.SMS_GATEWAY_SIM_NUMBER,
+        enforcePublicHost: config.NODE_ENV === 'production',
       })
     : undefined;
   const sms = new SmsService(db, config, catalogs, gatewayClient, push);
@@ -480,23 +489,7 @@ export async function createApp(config: AppConfig, db: Database, storage?: Objec
   const requests = new RequestsService(db, operations, config, catalogs, push);
   const adminAnalytics = new AdminAnalyticsService(db);
   if (!storage) {
-    if (process.env.STORAGE_BACKEND === 's3') {
-      if (!process.env.S3_BUCKET || !process.env.AWS_REGION) throw new Error('S3_BUCKET and AWS_REGION are required');
-      if (process.env.S3_ENDPOINT && !process.env.S3_ENDPOINT.startsWith('https://')) throw new Error('S3 endpoint requires HTTPS');
-      storage = new S3ObjectStorage(
-        new S3Client({
-          region: process.env.AWS_REGION,
-          endpoint: process.env.S3_ENDPOINT,
-          forcePathStyle: Boolean(process.env.S3_ENDPOINT),
-        }),
-        process.env.S3_BUCKET,
-      );
-    } else {
-      if (config.NODE_ENV === 'production' && process.env.MEDIA_PERSISTENT_VOLUME !== 'true') {
-        throw new Error('Production local media requires an explicitly configured persistent volume, or STORAGE_BACKEND=s3');
-      }
-      storage = new LocalObjectStorage(config.mediaDirectory);
-    }
+    storage = createDefaultStorage(config);
   }
   const services: Services = {
     auth,

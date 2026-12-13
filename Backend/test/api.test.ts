@@ -969,6 +969,75 @@ test('US-061..070 map overview (blurred PII), flood hazards CRUD, and 34-provinc
   assert.ok(packsRes.json().items.some((p: any) => p.province === 'Thành phố Đà Nẵng' && p.filename === 'thanh-pho-da-nang.pmtiles'));
 });
 
+test('Admin with requests:review can upload hazard evidence and attach it to a hazard zone', async () => {
+  await clear();
+  const bytes = await sharp({ create: { width: 320, height: 240, channels: 3, background: '#336699' } }).jpeg().toBuffer();
+  const postImage = async (token: string, kind?: 'request' | 'completion' | 'hazard') => {
+    const part = multipartImage(bytes, {
+      operationId: randomUUID(),
+      capturedAt: new Date().toISOString(),
+      latitude: 16.05,
+      longitude: 108.2,
+      ...(kind ? { kind } : {}),
+    });
+    return app.inject({
+      method: 'POST',
+      url: '/api/v1/evidence',
+      headers: { authorization: 'Bearer ' + token, 'content-type': 'multipart/form-data; boundary=' + part.boundary },
+      payload: part.payload,
+    });
+  };
+
+  assert.equal((await postImage(limited, 'hazard')).statusCode, 403);
+  assert.equal((await postImage(admin, 'request')).statusCode, 403);
+  assert.equal((await postImage(admin)).statusCode, 403);
+
+  const uploaded = await postImage(admin, 'hazard');
+  assert.equal(uploaded.statusCode, 201, uploaded.body);
+  assert.equal(uploaded.json().kind, 'hazard');
+  const evidenceId = uploaded.json().id as string;
+
+  const created = await send('POST', '/map/hazards', admin, {
+    kind: 'flood_zone',
+    severity: 'severe',
+    title: 'Ngập sâu trung tâm',
+    description: 'Ảnh chụp từ hiện trường',
+    province: 'Thành phố Đà Nẵng',
+    latitude: 16.05,
+    longitude: 108.2,
+    radiusMetres: 600,
+    evidenceIds: [evidenceId],
+  });
+  assert.equal(created.statusCode, 201, created.body);
+  assert.deepEqual(created.json().evidenceIds, [evidenceId]);
+  assert.equal((await send('GET', '/evidence/' + evidenceId, admin)).statusCode, 200);
+
+  // Also upload an orphan hazard photo (not linked to any flood_hazard) and an expired otp_challenge
+  const orphan = await postImage(admin, 'hazard');
+  assert.equal(orphan.statusCode, 201, orphan.body);
+  const orphanId = orphan.json().id as string;
+
+  await db.pool.query(
+    `UPDATE evidence SET received_at = clock_timestamp() - interval '25 hours' WHERE id = ANY($1::uuid[])`,
+    [[evidenceId, orphanId]],
+  );
+  await db.pool.query(
+    `INSERT INTO otp_challenges(id, phone, purpose, code_salt, code_hash, expires_at)
+     VALUES ($1, '+84901234567', 'register', 'salt', 'hash', clock_timestamp() - interval '8 days')`,
+    [randomUUID()],
+  );
+
+  const maint = await runMaintenance(db, new LocalObjectStorage(config.mediaDirectory), {
+    dryRun: false,
+    retentionDays: 30,
+    piiRetentionDays: 90,
+  });
+  assert.equal(maint.unlinkedEvidence, 1, 'Only orphan hazard evidence should be cleaned');
+  assert.ok(maint.otpChallenges >= 1, 'Expired OTP challenges should be cleaned');
+  assert.equal((await send('GET', '/evidence/' + evidenceId, admin)).statusCode, 200, 'Linked hazard photo must survive maintenance');
+  assert.equal((await send('GET', '/evidence/' + orphanId, admin)).statusCode, 404, 'Orphan hazard photo must be deleted');
+});
+
 test('US-071..076 SMS fallback: PIN verification, syntax parsing, open-request check, rate limits, and admin technical queue', async () => {
   await clear();
   const citizenPhone = '+84912345678';

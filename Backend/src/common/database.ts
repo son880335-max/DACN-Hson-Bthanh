@@ -43,7 +43,7 @@ export function createDatabase(connectionString: string) {
   const pool = new Pool({
     connectionString,
     max: 5,
-    connectionTimeoutMillis: 5000,
+    connectionTimeoutMillis: 10_000,
     idleTimeoutMillis: 30_000,
     application_name: 'flood-relief-api',
   });
